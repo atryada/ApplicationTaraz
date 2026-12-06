@@ -12,7 +12,7 @@ export const mobileV2Router = Router();
 type Row = Record<string, any>;
 
 const sensitiveV1Paths = new Set(['/api/v1/mobile/status', '/api/v1/mobile/auth/my-permissions',
-  '/api/v1/mobile/receipts/bootstrap', '/api/receipts', '/api/persons/record', '/api/reports/balances']);
+  '/api/v1/mobile/receipts/bootstrap', '/api/receipts', '/api/persons/record', '/api/reports/balances', '/api/data/persons']);
 
 let membershipSource = '';
 let membership = new Map<string, Set<string>>();
@@ -38,7 +38,9 @@ function members() {
 export async function guardMobileStore(req: Request, res: Response, next: NextFunction) {
   const pathname = req.path.toLowerCase().replace(/\/+$/, '');
   const isMobileV2 = pathname.startsWith('/api/v2/mobile/');
-  const isNativeV1 = sensitiveV1Paths.has(pathname) && req.get('x-taraz-client') === 'android';
+  const isPersonWorkspace = /^\/api\/persons\/[^/]+\/workspace$/.test(pathname);
+  const isNativeV1 = req.get('x-taraz-client') === 'android' &&
+    (sensitiveV1Paths.has(pathname) || isPersonWorkspace);
   if (!isMobileV2 && !isNativeV1) return next();
   try {
     const user = await workspaceUser(req);
@@ -51,6 +53,10 @@ export async function guardMobileStore(req: Request, res: Response, next: NextFu
     const store = req.get('x-store-id');
     if (!store || !configured.get(String(user.id))?.has(store)) {
       return res.status(403).json({ code: 'STORE_FORBIDDEN', error: 'دسترسی همراه برای این کسب‌وکار فعال نشده است.' });
+    }
+    if (isNativeV1 && pathname === '/api/data/persons' &&
+        !hasPagePermission(user, 'persons') && !hasPagePermission(user, 'person_profile')) {
+      return res.status(403).json({ error: 'مجوز جستجوی مشخصات اشخاص را ندارید.' });
     }
     return next();
   } catch (error) { next(error); }
@@ -117,6 +123,47 @@ function guard(req: Request, res: Response, next: NextFunction, action: () => Pr
     } else next(error);
   });
 }
+
+mobileV2Router.get('/checks/:direction', (req, res, next) => guard(req, res, next, async () => {
+  const direction = req.params.direction;
+  if (direction !== 'received' && direction !== 'issued') {
+    return res.status(400).json({ error: 'نوع چک نامعتبر است.' });
+  }
+  const user = await workspaceUser(req);
+  if (!user) return res.sendStatus(401);
+  if (!hasPagePermission(user, direction === 'received' ? 'received_checks_page' : 'issued_checks_page')) {
+    return res.status(403).json({ error: 'مجوز مشاهدهٔ این فهرست چک را ندارید.' });
+  }
+  const received = direction === 'received';
+  const loadRows = async (table: string): Promise<Row[]> => {
+    const data = await getDbData(table, { skipChildHydration: true });
+    return Array.isArray(data) ? data.filter(row => row?.id != null && !row.isDeleted && !row.deletedAt && !row.deleted_at) : [];
+  };
+  const [checks, persons, accounts, books, profile] = await Promise.all([
+    loadRows(received ? 'received_checks' : 'issued_checks'), loadRows('persons'),
+    received ? Promise.resolve([]) : loadRows('accounts'),
+    received ? Promise.resolve([]) : loadRows('checkbooks'), getDbData('company_profile'),
+  ]);
+  const byId = (rows: Row[]) => new Map(rows.map(row => [String(row.id), row]));
+  const peopleById = byId(persons);
+  const accountsById = byId(accounts);
+  const booksById = byId(books);
+  const rows = checks.filter(check => check.status !== 'blank').map(check => {
+    const party = peopleById.get(String(received ? (check.payerId ?? check.payer_id) : (check.payeeId ?? check.payee_id)));
+    const book = booksById.get(String(check.checkbookId ?? check.checkbook_id));
+    const account = accountsById.get(String(check.bankAccountId ?? check.bank_account_id ?? book?.accountId));
+    return {
+      id: String(check.id), number: String(check.checkNumber ?? check.check_number ?? ''),
+      sayadId: String(check.sayadId ?? check.sayad_id ?? ''),
+      amount: String(check.amount ?? ''), currency: String(check.currency || profile?.currency || ''),
+      dueDate: String(check.dueDate ?? check.due_date ?? ''),
+      status: String(check.status ?? ''),
+      party: String(party?.name || party?.companyName || (received ? check.payerName : check.payeeName) || ''),
+      bank: String(check.bankName || book?.bankName || account?.bankName || ''),
+    };
+  });
+  return res.json({ userId: String(user.id), storeId: storeContext.getStore() ?? 'default', direction, rows });
+}));
 
 mobileV2Router.get('/reference-data', (req, res, next) => guard(req, res, next, async () => {
   const user = await workspaceUser(req);

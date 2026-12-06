@@ -13,6 +13,42 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RealRoutesTest {
     @Test
+    fun githubUpdateRequiresANewerApkReleaseFromTheAppRepository() {
+        fun release(tag: String, url: String, prerelease: Boolean = false) =
+            obj("tag_name" to tag, "prerelease" to prerelease, "assets" to JSONArray(listOf(
+                obj("name" to "TarazHamrah-${tag.removePrefix("v")}.apk", "state" to "uploaded",
+                    "browser_download_url" to url)
+            )))
+        val url = "$GITHUB_RELEASES/download/v1.10.0/TarazHamrah-1.10.0.apk"
+        assertEquals(GitHubUpdate("1.10.0", url), readGitHubUpdate(release("v1.10.0", url), "1.5.0"))
+        assertNull(readGitHubUpdate(release("v1.10.0", url), "1.10.0"))
+        assertNull(readGitHubUpdate(release("v1.10.0", url, prerelease = true), "1.5.0"))
+        assertTrue(runCatching { readGitHubUpdate(release("v1.10.0", url.replace("github.com", "example.test")), "1.5.0") }.isFailure)
+    }
+
+    @Test
+    fun ledgerGroupsCurrenciesAndDoesNotCountLinkedInvoiceTwice() {
+        fun line(debit: Int, credit: Int, currency: String) =
+            obj("detailedAccountId" to "party", "debit" to debit, "credit" to credit, "currency" to currency)
+        fun document(id: String, day: Int, source: String, items: List<org.json.JSONObject>,
+            status: String = "posted", sourceId: String = "", reversedDocId: String = "") =
+            obj("key" to "entry/$id", "kind" to "entry", "date" to "2026-01-0$day", "number" to id,
+                "raw" to obj("id" to id, "sourceType" to source, "sourceId" to sourceId,
+                    "reversedDocId" to reversedDocId, "status" to status, "items" to JSONArray(items)))
+        val report = parsePersonLedger(obj("summary" to obj("debit" to 100, "credit" to 0, "balance" to 100),
+            "history" to JSONArray(listOf(
+                document("s", 1, "invoice_sale", listOf(line(100, 0, "تومان")), sourceId = "inv"),
+                obj("key" to "sale/inv", "kind" to "sale", "id" to "inv", "number" to "123",
+                    "raw" to obj("totalAmount" to 100)),
+                document("r", 2, "receipt", listOf(line(0, 20, "USD")), status = "voided"),
+                document("x", 3, "reversal", listOf(line(20, 0, "USD")), reversedDocId = "r")
+            ))), "party", "تومان")
+        assertEquals(listOf(LedgerEvent.REVERSAL, LedgerEvent.RECEIVE, LedgerEvent.SALE), report.entries.map { it.event })
+        assertEquals(listOf("0", "-20", "100"), report.entries.map { it.running.toPlainString() })
+        assertEquals(listOf("دلار", "دلار", "تومان"), report.entries.map { it.currency })
+    }
+
+    @Test
     fun isolatedErpSourceWithLostResponse() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val origin = InstrumentationRegistry.getArguments().getString("tarazFixtureOrigin").orEmpty()
@@ -26,7 +62,8 @@ class RealRoutesTest {
         val work = repo.prepare(origin, session.user, "default", "کسب‌وکار آزمایشی") {}
         repo.activate(work.scope)
         val personId = operationId()
-        val person = obj("type" to "real", "firstName" to "مینا", "lastName" to "آزمایشی", "role" to "customer")
+        val person = obj("type" to "real", "firstName" to "مینا", "lastName" to "آزمایشی", "role" to "customer",
+            "mobile" to "09121234567", "phone" to "02144556677", "email" to "mina@example.test")
         val refs = repo.dao.references(work.scope).first()
         val personWire = validateAndSerialize(work, personId, "person", person, refs)
         val personRef = "local:$personId"
@@ -50,6 +87,10 @@ class RealRoutesTest {
         assertEquals(3, repo.dao.documents(work.scope).first().size)
         repo.sendNext(work.scope)
         val remotePerson = requireNotNull(repo.dao.document(work.scope, personId)?.remoteId)
+        assertEquals(setOf(remotePerson), repo.searchPersonIds(work, "+989121234567", "mobile"))
+        assertEquals(setOf(remotePerson), repo.searchPersonIds(work, "۰۲۱۴۴۵۵۶۶۷۷", "phone"))
+        assertEquals(setOf(remotePerson), repo.searchPersonIds(work, "mina@example.test", "all"))
+        assertTrue(repo.searchPersonIds(work, "09121234567", "phone").isEmpty())
         assertTrue(repo.refreshPersonBalances(work))
         assertEquals("0", repo.dao.personBalances(work.scope).first().single { it.id == remotePerson }.data().string("amount"))
         repo.sendNext(work.scope)
@@ -76,6 +117,12 @@ class RealRoutesTest {
         assertEquals(wires.getString(0), wires.getString(1))
         assertTrue(repo.refreshPersonBalances(work))
         assertEquals("-25000", repo.dao.personBalances(work.scope).first().single { it.id == remotePerson }.data().string("amount"))
+        val ledger = repo.loadPersonLedger(work, remotePerson)
+        assertEquals("25000", ledger.credit.stripTrailingZeros().toPlainString())
+        assertEquals("-25000", ledger.balance.stripTrailingZeros().toPlainString())
+        assertEquals("25000", ledger.entries.single().credit.stripTrailingZeros().toPlainString())
+        assertEquals(LedgerEvent.RECEIVE, ledger.entries.single().event)
+        assertEquals("-25000", ledger.entries.single().running.stripTrailingZeros().toPlainString())
         repo.db.close()
         repo = Repository(context, name, autoSchedule = false)
         assertEquals("-25000", repo.dao.personBalances(work.scope).first().single { it.id == remotePerson }.data().string("amount"))

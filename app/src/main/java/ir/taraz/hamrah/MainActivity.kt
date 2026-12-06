@@ -27,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -77,6 +78,8 @@ private fun TarazScreen(m: TarazModel) {
 
 @Composable
 private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs: List<Document>, queue: List<Outbox>) {
+    val context = LocalContext.current
+    val versionName = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
     fun back() {
         if (m.busy) return
         if (m.screen == "editor") m.closeEditor()
@@ -84,7 +87,8 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
     }
     BackHandler(m.screen != "home" && !(work == null && m.screen == "connect")) { back() }
     val titles = mapOf("connect" to "اتصال به تراز", "login" to "ورود به حساب تراز", "stores" to "انتخاب کسب‌وکار",
-        "queue" to "اتصال و صف ارسال", "invoices" to "پیش‌نویس فاکتور", "people" to "فهرست اشخاص")
+        "queue" to "اتصال و صف ارسال", "invoices" to "پیش‌نویس فاکتور", "people" to "فهرست اشخاص",
+        "updates" to "به‌روزرسانی", "checks" to "چک‌های دریافتنی و پرداختنی")
     val title = if (m.screen == "editor") m.editor?.let { editorLabel(it) }.orEmpty()
         else titles[m.screen] ?: "تراز همراه"
     val colors = MaterialTheme.colorScheme
@@ -104,7 +108,14 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                 } else {
                     Image(painterResource(R.drawable.taraz_icon), null, Modifier.size(39.dp))
                 }
-                Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.headlineSmall)
+                    if (!showBack && versionName.isNotBlank()) {
+                        Text("نسخهٔ ${versionName.fa()}", style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant)
+                    }
+                }
+                if (!showBack) TextButton(onClick = { m.go("updates") }, enabled = !m.busy) { Text("به‌روزرسانی") }
             }
             if (m.busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else HorizontalDivider(color = colors.outlineVariant)
             if (m.note.isNotBlank()) {
@@ -116,6 +127,8 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                 key(editor.id) { EditorView(m, work, editor, withLocalPeople(work, refs, docs), docs, body) }
             } else if (m.screen == "people" && work != null) {
                 PeopleDirectory(m, work, withLocalPeople(work, refs, docs).filter { it.kind == "persons" }, body)
+            } else if (m.screen == "checks" && work != null) {
+                ChecksScreen(m, work, body)
             } else key(m.screen) {
                 Column(body.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -128,6 +141,7 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                         }
                         "queue" -> if (work != null) Queue(m, work, docs, queue)
                         "invoices" -> if (work != null) Invoices(m, work, docs, queue)
+                        "updates" -> GitHubUpdateScreen(versionName)
                         else -> if (work != null) Home(m, work, queue)
                     }
                 }

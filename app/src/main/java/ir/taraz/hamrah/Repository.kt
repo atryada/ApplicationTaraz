@@ -46,6 +46,50 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         schedule(scope)
     }
 
+    suspend fun searchPersonIds(work: Workspace, query: String, field: String): Set<String> {
+        require(work.permits("canManagePersons") || work.permits("canViewPersonProfile"))
+        val ids = mutableSetOf<String>()
+        var page = 1
+        do {
+            val url = (work.origin + "/api/data/persons").toHttpUrl().newBuilder()
+                .addQueryParameter("search", query)
+                .addQueryParameter("searchField", field)
+                .addQueryParameter("page", page.toString())
+                .addQueryParameter("pageSize", "100")
+                .build()
+            val reply = api.authorized(work.origin, work.user, url.encodedPath + "?" + url.encodedQuery, work.store)
+            val data = reply.requireSuccess()
+            require(reply.store == work.store && data.optInt("page") == page) { "پاسخ جستجو معتبر نیست." }
+            data.getJSONArray("items").objects().forEach { person ->
+                person.string("id").takeIf(String::isNotBlank)?.let(ids::add)
+            }
+            page++
+        } while (data.getBoolean("hasMore"))
+        return ids
+    }
+
+    suspend fun loadPersonLedger(work: Workspace, id: String): PersonLedger {
+        val path = (work.origin + "/api/persons").toHttpUrl().newBuilder()
+            .addPathSegment(id).addPathSegment("workspace").build().encodedPath
+        val reply = api.authorized(work.origin, work.user, path, work.store)
+        val data = reply.requireSuccess()
+        require(reply.store == work.store) { "گزارش معین متعلق به کسب‌وکار فعال نیست." }
+        return parsePersonLedger(data, id, work.currency)
+    }
+
+    suspend fun loadChecks(work: Workspace, direction: CheckDirection): List<CheckRow> {
+        val result = api.authorized(work.origin, work.user, "/api/v2/mobile/checks/${direction.path}", work.store)
+        if (result.code == 404) throw ApiFailure(404, "این سرور هنوز فهرست چک همراه را ارائه نمی‌کند.")
+        val payload = result.requireSuccess()
+        verifyScope(payload, work.user, work.store)
+        require(payload.string("direction") == direction.path) { "نوع فهرست چک معتبر نیست." }
+        return payload.getJSONArray("rows").objects().map { row ->
+            CheckRow(row.getString("id"), row.string("number"), row.string("sayadId"), row.string("amount"),
+                row.string("currency").ifBlank { work.currency }, row.string("dueDate"), row.string("status"),
+                row.string("party"), row.string("bank"))
+        }.sortedWith(compareBy<CheckRow> { it.date ?: java.time.LocalDate.MAX }.thenBy { it.number })
+    }
+
     suspend fun refreshPersonBalances(work: Workspace): Boolean {
         if (!work.permits("canViewDebtorsReport")) return false
         val reply = api.authorized(work.origin, work.user, "/api/reports/balances", work.store)

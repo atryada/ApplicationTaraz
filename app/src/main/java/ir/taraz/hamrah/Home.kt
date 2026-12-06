@@ -89,6 +89,7 @@ internal fun Home(m: TarazModel, work: Workspace, queue: List<Outbox>) {
         }
     }
 
+    Action("چک‌های دریافتنی و پرداختنی", m.busy, secondary = true) { m.go("checks") }
     val pending = queue.count { it.state in listOf("QUEUED", "SENDING", "REVIEW") }
     val review = queue.count { it.state == "REVIEW" }
     OutlinedCard(

@@ -12,7 +12,8 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.io.IOException
 
-internal data class Editor(val id: String, val kind: String, val fields: JSONObject, val supersedes: String? = null)
+internal data class Editor(val id: String, val kind: String, val fields: JSONObject, val supersedes: String? = null,
+    val backScreen: String = "home")
 internal data class ConnectionStatus(val network: Boolean?, val server: Boolean?, val database: Boolean?)
 internal data class Choice(val id: String, val label: String, val detail: String = "")
 
@@ -22,7 +23,6 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
     internal var screen by mutableStateOf(if (repo.active.value == null) "connect" else "home")
     internal var editor by mutableStateOf<Editor?>(null)
     private var returnTo: Editor? = null
-    private var returnToPeople = false
     internal var busy by mutableStateOf(false)
     internal var note by mutableStateOf("")
     internal var status by mutableStateOf(ConnectionStatus(null, null, null))
@@ -170,14 +170,16 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
         else -> if (reply.json.string("code") == "POSTGRES_UNAVAILABLE") false else null
     }
 
-    internal fun begin(work: Workspace, kind: String, type: String, existing: Document? = null) = run {
+    internal fun begin(work: Workspace, kind: String, type: String, existing: Document? = null,
+        personId: String? = null) = run {
         val id = existing?.id ?: operationId()
         val fields = existing?.let { JSONObject(it.form) } ?: obj("type" to type, "date" to jalali(),
             "paymentChannel" to "cashbox")
+        if (personId != null) fields.put("personId", personId)
         if (kind == "invoice" && existing == null) {
             repo.dao.document(Document(work.scope, id, kind, fields.toString(), System.currentTimeMillis()))
         }
-        editor = Editor(id, kind, fields)
+        editor = Editor(id, kind, fields, backScreen = if (screen == "people") "people" else "home")
         go("editor")
     }
 
@@ -194,8 +196,8 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
 
     internal fun newPerson() {
         returnTo = editor.takeIf { screen == "editor" }
-        returnToPeople = screen == "people"
-        editor = Editor(operationId(), "person", obj("type" to "real"))
+        editor = Editor(operationId(), "person", obj("type" to "real"),
+            backScreen = if (screen == "people") "people" else "home")
         go("editor")
     }
 
@@ -205,11 +207,10 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal fun closeEditor() {
+        val backScreen = editor?.backScreen ?: "home"
         editor = returnTo
         returnTo = null
-        val destination = if (editor != null) "editor" else if (returnToPeople) "people" else "home"
-        returnToPeople = false
-        go(destination)
+        go(if (editor != null) "editor" else backScreen)
     }
 
     internal fun save(work: Workspace, current: Editor, data: JSONObject) = run {

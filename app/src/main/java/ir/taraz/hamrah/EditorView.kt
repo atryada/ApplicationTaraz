@@ -65,10 +65,11 @@ internal fun EditorView(
                     if (found != null) Notice("نام مشابه در فهرست گوشی · ${found.name}")
                 }
                 else -> {
+                    val balances = if (editor.kind == "receipt") rememberPersonBalances(m, work) else null
                     Panel {
                         SectionTitle(if (editor.kind == "receipt") "مشخصات رسید" else "مشخصات فاکتور")
                         PersonPicker(form.string("personId"), refs.filter { it.kind == "persons" }, { set("personId", it) },
-                            if (work.permits("canManagePersons") && !m.busy) m::newPerson else null)
+                            if (work.permits("canManagePersons") && !m.busy) m::newPerson else null, balances, work.currency)
                         PersianDateField(form.string("date"), work, editor.kind == "receipt") { set("date", it) }
                         if (editor.kind == "invoice") {
                             if (current?.remoteId != null) Text("پیش‌نویس شمارهٔ ${current.number.orEmpty().fa()}، نسخهٔ ${current.version.toString().fa()}")
