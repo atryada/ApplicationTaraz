@@ -13,17 +13,19 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RealRoutesTest {
     @Test
-    fun githubUpdateRequiresANewerApkReleaseFromTheAppRepository() {
-        fun release(tag: String, url: String, prerelease: Boolean = false) =
-            obj("tag_name" to tag, "prerelease" to prerelease, "assets" to JSONArray(listOf(
-                obj("name" to "TarazHamrah-${tag.removePrefix("v")}.apk", "state" to "uploaded",
-                    "browser_download_url" to url)
-            )))
-        val url = "$GITHUB_RELEASES/download/v1.10.0/TarazHamrah-1.10.0.apk"
-        assertEquals(GitHubUpdate("1.10.0", url), readGitHubUpdate(release("v1.10.0", url), "1.5.0"))
-        assertNull(readGitHubUpdate(release("v1.10.0", url), "1.10.0"))
-        assertNull(readGitHubUpdate(release("v1.10.0", url, prerelease = true), "1.5.0"))
-        assertTrue(runCatching { readGitHubUpdate(release("v1.10.0", url.replace("github.com", "example.test")), "1.5.0") }.isFailure)
+    fun githubUpdateChoosesTheNewestStableApkInTheReleaseDirectory() {
+        fun file(name: String, path: String = "release/$name", type: String = "file") =
+            obj("name" to name, "path" to path, "type" to type, "size" to 7000000,
+                "download_url" to "https://example.test/untrusted.apk")
+        val directory = JSONArray(listOf(
+            file("TarazHamrah-1.9.0.apk"), file("TarazHamrah-1.10.0.apk"),
+            file("TarazHamrah-2.0.0-beta.apk"), file("TarazHamrah-3.0.0.apk", "other/TarazHamrah-3.0.0.apk"),
+            file("TarazHamrah-4.0.0.apk", type = "dir"), file("TarazHamrah-source.zip")
+        ))
+        val url = "https://github.com/atryada/ApplicationTaraz/raw/refs/heads/main/release/TarazHamrah-1.10.0.apk"
+        assertEquals(GitHubUpdate("1.10.0", url), readGitHubUpdate(directory, "1.6.0"))
+        assertNull(readGitHubUpdate(directory, "1.10.0"))
+        assertTrue(runCatching { readGitHubUpdate(JSONArray(), "1.6.0") }.isFailure)
     }
 
     @Test
@@ -61,6 +63,16 @@ class RealRoutesTest {
         assertTrue(stores.getJSONArray("databases").objects().any { it.string("id") == "default" })
         val work = repo.prepare(origin, session.user, "default", "کسب‌وکار آزمایشی") {}
         repo.activate(work.scope)
+        val received = repo.loadChecks(work, CheckDirection.RECEIVED).single()
+        val issued = repo.loadChecks(work, CheckDirection.ISSUED).single()
+        assertEquals("0123456789012345", received.sayadId)
+        assertEquals("125000", received.amount)
+        assertEquals("تومان", received.currency)
+        assertEquals("بانک آزمایشی", issued.bank)
+        assertEquals("bounced", issued.status)
+        val viewer = repo.api.acceptSession(origin, repo.api.login(origin, "fixture-viewer", "fixture", ""))
+        val denied = repo.api.authorized(origin, viewer.user, "/api/v2/mobile/checks/issued", work.store)
+        assertEquals(403, denied.code)
         val personId = operationId()
         val person = obj("type" to "real", "firstName" to "مینا", "lastName" to "آزمایشی", "role" to "customer",
             "mobile" to "09121234567", "phone" to "02144556677", "email" to "mina@example.test")

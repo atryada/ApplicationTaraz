@@ -16,9 +16,10 @@ import { guardMobileStore, mobileV2Router } from './src/routes/mobileV2.routes';
 if (process.env.TARAZ_FIXTURE !== '1' || existsSync('data.json')) {
   throw new Error('Use TARAZ_FIXTURE=1 in a fresh fixture directory without data.json.');
 }
-process.env.TARAZ_MOBILE_STORE_MEMBERS = JSON.stringify({ 'integration-user': ['default'] });
+process.env.TARAZ_MOBILE_STORE_MEMBERS = JSON.stringify({ 'integration-user': ['default'], 'fixture-viewer': ['default'] });
 writeFileSync('data.json', JSON.stringify({
-  users: [{ id: 'integration-user', username: 'fixture', password: 'fixture', role: 'admin', isActive: true }],
+  users: [{ id: 'integration-user', username: 'fixture', password: 'fixture', role: 'admin', isActive: true },
+    { id: 'fixture-viewer', username: 'fixture-viewer', password: 'fixture', role: 'viewer', isActive: true }],
   company_profile: { storeName: 'کسب‌وکار آزمایشی', currency: 'تومان' },
   financial_years: [{ id: 'y', status: 'open', startDate: '2026-01-01', endDate: '2026-12-31' }],
   cashboxes: [{ id: 'cash', name: 'صندوق آزمایشی', balance: 500, accountingCode: '110101' }],
@@ -27,6 +28,16 @@ writeFileSync('data.json', JSON.stringify({
   products: [{ id: 'k1', name: 'کالای آزمایشی', barcode: '6200000', unit: 'عدد', price: 2500, salePrice: 2500 }],
   person_roles: [{ id: 'customer', name: 'مشتری', code: '10' }],
   person_groups: [],
+  received_checks: [
+    { id: 'received-1', checkNumber: '10025', sayadId: '0123456789012345', payerName: 'رضا آزمایشی',
+      bankName: 'بانک نمونه', amount: 125000, status: 'received', dueDate: '2026-12-10' },
+    { id: 'received-deleted', amount: 5, status: 'received', isDeleted: true },
+  ],
+  issued_checks: [
+    { id: 'issued-1', checkNumber: '20037', payeeName: 'شرکت نمونه', bankAccountId: 'bank',
+      amount: 480000, status: 'bounced', dueDate: '2026-12-20' },
+    { id: 'blank-leaf', checkNumber: '20038', status: 'blank' },
+  ],
 }), { flag: 'wx' });
 
 const app = express();
