@@ -84,7 +84,7 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
     }
     BackHandler(m.screen != "home" && !(work == null && m.screen == "connect")) { back() }
     val titles = mapOf("connect" to "اتصال به تراز", "login" to "ورود به حساب تراز", "stores" to "انتخاب کسب‌وکار",
-        "queue" to "اتصال و صف ارسال", "invoices" to "پیش‌نویس فاکتور")
+        "queue" to "اتصال و صف ارسال", "invoices" to "پیش‌نویس فاکتور", "people" to "فهرست اشخاص")
     val title = if (m.screen == "editor") m.editor?.let { editorLabel(it) }.orEmpty()
         else titles[m.screen] ?: "تراز همراه"
     val colors = MaterialTheme.colorScheme
@@ -114,6 +114,8 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
             val editor = m.editor
             if (m.screen == "editor" && work != null && editor != null) {
                 key(editor.id) { EditorView(m, work, editor, withLocalPeople(work, refs, docs), docs, body) }
+            } else if (m.screen == "people" && work != null) {
+                PeopleDirectory(m, work, withLocalPeople(work, refs, docs).filter { it.kind == "persons" }, body)
             } else key(m.screen) {
                 Column(body.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -315,7 +317,10 @@ private fun Queue(m: TarazModel, work: Workspace, docs: List<Document>, queue: L
             Text(timestamp(task.created), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             if (task.kind == "receipt") {
                 val data = JSONObject(task.template)
-                Text("${data.string("amount").fa()} ${data.string("currency")}", style = MaterialTheme.typography.titleLarge)
+                val amount = data.string("amount")
+                val currency = data.string("currency")
+                Text("${amount.money()} $currency", style = MaterialTheme.typography.titleLarge)
+                rialEquivalent(amount, currency)?.let { Text("معادل $it", style = MaterialTheme.typography.bodyMedium) }
             }
             QueueState(state, stateLabel(state))
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -415,7 +420,8 @@ private fun withLocalPeople(work: Workspace, refs: List<Reference>, docs: List<D
     docs.filter { it.kind == "person" }.map { doc ->
         val form = JSONObject(doc.form)
         Reference(work.scope, "persons", "local:${doc.id}", form.string("name"),
-            obj("detail" to (doc.number ?: if (doc.remoteId == null) "در انتظار ثبت" else "پروندهٔ موجود")).toString())
+            obj("detail" to (doc.number ?: if (doc.remoteId == null) "در انتظار ثبت" else "پروندهٔ موجود"),
+                "remoteId" to doc.remoteId).toString())
     }
 
 @Composable
@@ -441,8 +447,7 @@ internal fun Field(label: String, value: String, change: (String) -> Unit, keybo
 }
 
 @Composable
-internal fun Picker(label: String, selection: String, choices: List<Choice>, selected: (String) -> Unit,
-    addNew: (() -> Unit)? = null) {
+internal fun Picker(label: String, selection: String, choices: List<Choice>, selected: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val value = choices.firstOrNull { it.id == selection }
     val colors = MaterialTheme.colorScheme
@@ -467,7 +472,6 @@ internal fun Picker(label: String, selection: String, choices: List<Choice>, sel
         AlertDialog(onDismissRequest = { open = false }, title = { Text(label) }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Field("جستجو", query, { query = it }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
-                if (addNew != null) TextButton({ open = false; addNew() }) { Text("شخص جدید") }
                 val matching = remember(choices, query) {
                     choices.filter { it.label.searchKey().contains(query.searchKey()) || it.detail.searchKey().contains(query.searchKey()) }
                 }

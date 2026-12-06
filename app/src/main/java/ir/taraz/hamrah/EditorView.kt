@@ -43,7 +43,7 @@ internal fun EditorView(
                             Field("نام", form.string("firstName"), { set("firstName", it) })
                             Field("نام خانوادگی", form.string("lastName"), { set("lastName", it) })
                         }
-                        Picker("نقش", form.string("role"), options("person_roles"), { set("role", it) })
+                        Picker("نقش", form.string("role"), personRoleChoices(refs), { set("role", it) })
                         val groups = options("person_groups")
                         if (groups.isNotEmpty()) Picker("گروه", form.string("groupId"), listOf(Choice("", "بدون گروه")) + groups,
                             { set("groupId", it) })
@@ -67,9 +67,9 @@ internal fun EditorView(
                 else -> {
                     Panel {
                         SectionTitle(if (editor.kind == "receipt") "مشخصات رسید" else "مشخصات فاکتور")
-                        Picker("طرف‌حساب", form.string("personId"), options("persons"), { set("personId", it) },
+                        PersonPicker(form.string("personId"), refs.filter { it.kind == "persons" }, { set("personId", it) },
                             if (work.permits("canManagePersons") && !m.busy) m::newPerson else null)
-                        Field("تاریخ شمسی", form.string("date"), { set("date", it) }, ltr = true)
+                        PersianDateField(form.string("date"), work, editor.kind == "receipt") { set("date", it) }
                         if (editor.kind == "invoice") {
                             if (current?.remoteId != null) Text("پیش‌نویس شمارهٔ ${current.number.orEmpty().fa()}، نسخهٔ ${current.version.toString().fa()}")
                             Picker("انبار", form.string("warehouseId"), options("warehouses"), { set("warehouseId", it) })
@@ -78,7 +78,7 @@ internal fun EditorView(
                     if (editor.kind == "receipt") {
                         Panel {
                             SectionTitle("مبلغ و منبع وجه")
-                            Field("مبلغ (${work.currency})", form.string("amount"), { set("amount", it) }, KeyboardType.Decimal, ltr = true)
+                            ReceiptAmountField(form.string("amount"), work.currency) { set("amount", it) }
                             val channel = form.string("paymentChannel")
                             Picker("روش پرداخت", channel, listOf(Choice("cashbox", "نقد"), Choice("transfer", "حواله"),
                                 Choice("card", "کارت"), Choice("pos", "کارتخوان")), {
@@ -126,7 +126,10 @@ internal fun EditorView(
                 Text("طرف‌حساب  ${options("persons").firstOrNull { it.id == body.string("personId") }?.label.orEmpty()}")
                 val sources = options(if (body.string("paymentChannel") == "cashbox") "cashboxes" else "accounts")
                 Text("منبع وجه  ${sources.firstOrNull { it.id == body.string("resourceId") }?.label.orEmpty()}")
-                Text("${body.string("amount").fa()} ${work.currency}", style = MaterialTheme.typography.titleLarge)
+                Text("تاریخ  ${form.string("date")}")
+                val amount = body.string("amount")
+                Text("${amount.money()} ${work.currency}", style = MaterialTheme.typography.titleLarge)
+                rialEquivalent(amount, work.currency)?.let { Text("معادل $it") }
             }
         }, confirmButton = {
             Button({ pending = null; m.save(work, editor, body) }, enabled = !m.busy) { Text("ذخیره روی گوشی") }

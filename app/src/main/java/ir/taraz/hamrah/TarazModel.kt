@@ -22,6 +22,7 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
     internal var screen by mutableStateOf(if (repo.active.value == null) "connect" else "home")
     internal var editor by mutableStateOf<Editor?>(null)
     private var returnTo: Editor? = null
+    private var returnToPeople = false
     internal var busy by mutableStateOf(false)
     internal var note by mutableStateOf("")
     internal var status by mutableStateOf(ConnectionStatus(null, null, null))
@@ -192,7 +193,8 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal fun newPerson() {
-        returnTo = editor
+        returnTo = editor.takeIf { screen == "editor" }
+        returnToPeople = screen == "people"
         editor = Editor(operationId(), "person", obj("type" to "real"))
         go("editor")
     }
@@ -205,7 +207,9 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
     internal fun closeEditor() {
         editor = returnTo
         returnTo = null
-        go(if (editor == null) "home" else "editor")
+        val destination = if (editor != null) "editor" else if (returnToPeople) "people" else "home"
+        returnToPeople = false
+        go(destination)
     }
 
     internal fun save(work: Workspace, current: Editor, data: JSONObject) = run {

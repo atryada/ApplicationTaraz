@@ -9,6 +9,7 @@ import { offlineMutationReceipt } from './src/middleware/offlineMutationReceipt'
 import authRoutes from './src/routes/auth.routes';
 import databaseRoutes from './src/routes/database.routes';
 import dataRoutes from './src/routes/data.routes';
+import reportsRoutes from './src/routes/reports.routes';
 import { mobileRouter } from './src/routes/mobile.routes';
 import { guardMobileStore, mobileV2Router } from './src/routes/mobileV2.routes';
 
@@ -66,7 +67,7 @@ app.use((req, res, next) => {
   };
   return next();
 });
-app.use(authRoutes, databaseRoutes, dataRoutes);
+app.use(authRoutes, databaseRoutes, dataRoutes, reportsRoutes);
 app.use('/api/v1/mobile', mobileRouter);
 app.use('/api/v2/mobile', mobileV2Router);
 app.use((error: any, _req: any, res: any, _next: any) => res.status(error?.status || 500).json({ error: error.message }));

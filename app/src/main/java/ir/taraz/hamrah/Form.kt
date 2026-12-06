@@ -8,6 +8,18 @@ import java.time.LocalDate
 import java.util.Locale
 
 private fun persianCalendar() = Calendar.getInstance(ULocale("fa_IR@calendar=persian"))
+internal fun jalaliMonthLength(year: Int, month: Int): Int = persianCalendar().apply {
+    clear()
+    set(year, month - 1, 1)
+}.getActualMaximum(Calendar.DAY_OF_MONTH)
+internal fun Workspace.financialPeriods(): List<ClosedRange<String>> =
+    JSONArray(periods).objects().map { it.string("startDate")..it.string("endDate") }
+
+internal fun personRoleChoices(refs: List<Reference>): List<Choice> =
+    refs.filter { it.kind == "person_roles" }.map { Choice(it.id, it.name) }.ifEmpty {
+        listOf(Choice("customer", "مشتری"), Choice("supplier", "تأمین‌کننده"),
+            Choice("colleague", "همکار / بازاریاب"), Choice("employee", "پرسنل / کارمند"))
+    }
 internal fun jalali(date: LocalDate = LocalDate.now()): String {
     val g = Calendar.getInstance(ULocale("en_US@calendar=gregorian")).apply {
         clear()
@@ -44,8 +56,8 @@ internal fun validateAndSerialize(work: Workspace, id: String, kind: String, for
     }
     fun date(): String {
         val date = form.string("date").gregorian().toString()
-        val periods = JSONArray(work.periods).objects()
-        if (kind == "receipt" || periods.isNotEmpty()) require(periods.any { date >= it.string("startDate") && date <= it.string("endDate") }) {
+        val periods = work.financialPeriods()
+        if (kind == "receipt" || periods.isNotEmpty()) require(periods.any { date in it }) {
             "تاریخ باید در دورهٔ مالی باز باشد."
         }
         return date
@@ -59,7 +71,7 @@ internal fun validateAndSerialize(work: Workspace, id: String, kind: String, for
             val last = if (legal) null else required("lastName", "نام خانوادگی")
             val company = if (legal) required("companyName", "نام شرکت") else null
             val role = required("role", "نقش")
-            require(hasReference("person_roles", role)) { "نقش فعال را انتخاب کنید." }
+            require(personRoleChoices(refs).any { it.id == role }) { "نقش فعال را انتخاب کنید." }
             val group = form.string("groupId").takeIf { it.isNotBlank() }
             require(group == null || hasReference("person_groups", group)) { "گروه فعال را انتخاب کنید." }
             val mobile = form.string("mobile").trim().ascii().takeIf { it.isNotBlank() }

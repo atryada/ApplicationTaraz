@@ -12,7 +12,7 @@ export const mobileV2Router = Router();
 type Row = Record<string, any>;
 
 const sensitiveV1Paths = new Set(['/api/v1/mobile/status', '/api/v1/mobile/auth/my-permissions',
-  '/api/v1/mobile/receipts/bootstrap', '/api/receipts', '/api/persons/record']);
+  '/api/v1/mobile/receipts/bootstrap', '/api/receipts', '/api/persons/record', '/api/reports/balances']);
 
 let membershipSource = '';
 let membership = new Map<string, Set<string>>();

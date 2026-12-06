@@ -72,6 +72,10 @@ interface TarazDao {
     @Query("UPDATE Workspace SET lastSync = :now WHERE scope = :scope") suspend fun synced(scope: String, now: Long)
     @Query("SELECT * FROM Reference WHERE scope = :scope ORDER BY name") fun references(scope: String): Flow<List<Reference>>
     @Query("DELETE FROM Reference WHERE scope = :scope") suspend fun clearReferences(scope: String)
+    @Query("SELECT * FROM Reference WHERE scope = :scope AND kind = 'person_balance'")
+    fun personBalances(scope: String): Flow<List<Reference>>
+    @Query("DELETE FROM Reference WHERE scope = :scope AND kind = 'person_balance'")
+    suspend fun clearPersonBalances(scope: String)
     @Upsert suspend fun references(rows: List<Reference>)
     @Query("SELECT * FROM Document WHERE scope = :scope AND id = :id") suspend fun document(scope: String, id: String): Document?
     @Query("SELECT * FROM Document WHERE scope = :scope ORDER BY changed DESC") fun documents(scope: String): Flow<List<Document>>

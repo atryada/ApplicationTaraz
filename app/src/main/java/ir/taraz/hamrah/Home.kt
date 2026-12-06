@@ -67,8 +67,8 @@ internal fun Home(m: TarazModel, work: Workspace, queue: List<Outbox>) {
                 m.busy, true, it) { m.go("invoices") }
         }
         val person: @Composable (Modifier) -> Unit = {
-            OperationTile("شخص جدید", Icons.Outlined.Person, colors.primaryContainer, colors.onPrimaryContainer,
-                m.busy, work.permits("canManagePersons"), it) { m.begin(work, "person", "real") }
+            OperationTile("اشخاص", Icons.Outlined.Person, colors.primaryContainer, colors.onPrimaryContainer,
+                m.busy, true, it) { m.go("people") }
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (twoColumns) {

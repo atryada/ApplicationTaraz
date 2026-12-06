@@ -46,6 +46,37 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         schedule(scope)
     }
 
+    suspend fun refreshPersonBalances(work: Workspace): Boolean {
+        if (!work.permits("canViewDebtorsReport")) return false
+        val reply = api.authorized(work.origin, work.user, "/api/reports/balances", work.store)
+        if (reply.code == 403) {
+            dao.clearPersonBalances(work.scope)
+            return false
+        }
+        val report = reply.requireSuccess()
+        require(reply.store == work.store) { "گزارش مانده متعلق به کسب‌وکار فعال نیست." }
+        val data = report.getJSONArray("data").objects()
+        require(report.optBoolean("success") && report.optInt("total", -1) == data.size && !report.optBoolean("hasMore")) {
+            "گزارش مانده ناقص است."
+        }
+        val rows = data.map { person ->
+            val id = person.string("id")
+            val amount = person.string("balance").toBigDecimalOrNull()
+            require(id.isNotBlank() && amount != null) { "دادهٔ مانده معتبر نیست." }
+            Reference(work.scope, "person_balance", id, "", obj("amount" to amount.toPlainString()).toString())
+        }
+        require(rows.distinctBy { it.id }.size == rows.size) { "گزارش مانده شامل شناسهٔ تکراری است." }
+        db.withTransaction {
+            if (dao.workspace(work.scope)?.permits("canViewDebtorsReport") == true) {
+                dao.clearPersonBalances(work.scope)
+                val metadata = Reference(work.scope, "person_balance", "", "",
+                    obj("downloaded" to System.currentTimeMillis()).toString())
+                dao.references(rows + metadata)
+            }
+        }
+        return true
+    }
+
     suspend fun prepare(origin: String, user: String, store: String, name: String, progress: (String) -> Unit): Workspace {
         val scope = scopeKey(origin, user, store)
         val old = dao.workspace(scope)
@@ -117,7 +148,6 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             permissions.put("canCreateSaleInvoice", false)
             permissions.put("canCreatePurchaseInvoice", false)
         }
-        if (people && notice.isNotEmpty()) permissions.put("canManagePersons", false)
         val workspace = Workspace(scope, origin, user, store, bootstrap?.string("storeName")?.ifBlank { name } ?: name,
             currency, permissions.toString(), bootstrap?.getJSONArray("financialYears")?.toString()
                 ?: profile?.optJSONArray("financialYears")?.toString() ?: "[]",
