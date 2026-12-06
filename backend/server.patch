@@ -1,0 +1,28 @@
+diff --git a/server.ts b/server.ts
+--- a/server.ts
++++ b/server.ts
+@@ -21,6 +21,7 @@
+ import setupRoutes from './src/routes/setup.routes';
+ import databaseRoutes from './src/routes/database.routes';
+ import dataRoutes from './src/routes/data.routes';
++import { guardMobileStore, mobileV2Router } from './src/routes/mobileV2.routes';
+ import backupRoutes from './src/routes/backup.routes';
+ import migrationRoutes from './src/routes/migration.routes';
+ import reportsRoutes from './src/routes/reports.routes';
+@@ -147,6 +148,7 @@
+   });
+ 
+   app.use(authMiddleware);
++  app.use(guardMobileStore);
+   app.use(storeContextMiddleware);
+   app.use(offlineMutationReceipt);
+ 
+@@ -161,6 +163,7 @@
+   app.use(miscRoutes);
+   app.use(realtimeRoutes);
+   app.use('/api/v1/mobile', mobileRouter);
++  app.use('/api/v2/mobile', mobileV2Router);
+ 
+   if (sentryModule) {
+     sentryModule.setupExpressErrorHandler(app);
+

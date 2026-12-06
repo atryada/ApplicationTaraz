@@ -1,0 +1,493 @@
+package ir.taraz.hamrah
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : ComponentActivity() {
+    private val model by viewModels<TarazModel>()
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                TarazTheme {
+                    TarazScreen(model)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TarazScreen(m: TarazModel) {
+    val scope by m.repo.active.collectAsState()
+    key(scope) {
+        val active = scope
+        if (active == null) Content(m, null, emptyList(), emptyList(), emptyList())
+        else {
+            val workspace by remember(active) { m.repo.dao.watchWorkspace(active) }.collectAsState(null)
+            val refs by remember(active) { m.repo.dao.references(active) }.collectAsState(emptyList())
+            val docs by remember(active) { m.repo.dao.documents(active) }.collectAsState(emptyList())
+            val queue by remember(active) { m.repo.dao.outbox(active) }.collectAsState(emptyList())
+            if (workspace != null) Content(m, workspace, refs, docs, queue)
+            else Surface(Modifier.fillMaxSize()) {}
+        }
+    }
+}
+
+@Composable
+private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs: List<Document>, queue: List<Outbox>) {
+    fun back() {
+        if (m.busy) return
+        if (m.screen == "editor") m.closeEditor()
+        else m.go(if (work == null) "connect" else "home")
+    }
+    BackHandler(m.screen != "home" && !(work == null && m.screen == "connect")) { back() }
+    val titles = mapOf("connect" to "اتصال به تراز", "login" to "ورود به حساب تراز", "stores" to "انتخاب کسب‌وکار",
+        "queue" to "اتصال و صف ارسال", "invoices" to "پیش‌نویس فاکتور")
+    val title = if (m.screen == "editor") m.editor?.let { editorLabel(it) }.orEmpty()
+        else titles[m.screen] ?: "تراز همراه"
+    val colors = MaterialTheme.colorScheme
+    Scaffold(containerColor = colors.background) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+            .imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(
+                Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    .heightIn(min = 54.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val showBack = m.screen != "home" && !(work == null && m.screen == "connect")
+                if (showBack) {
+                    IconButton(onClick = ::back, enabled = !m.busy) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "بازگشت")
+                    }
+                } else {
+                    Image(painterResource(R.drawable.taraz_icon), null, Modifier.size(39.dp))
+                }
+                Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            }
+            if (m.busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else HorizontalDivider(color = colors.outlineVariant)
+            if (m.note.isNotBlank()) {
+                Notice(m.note, Modifier.widthIn(max = 640.dp).padding(horizontal = 16.dp, vertical = 8.dp))
+            }
+            val body = Modifier.widthIn(max = 640.dp).fillMaxWidth().weight(1f)
+            val editor = m.editor
+            if (m.screen == "editor" && work != null && editor != null) {
+                key(editor.id) { EditorView(m, work, editor, withLocalPeople(work, refs, docs), docs, body) }
+            } else key(m.screen) {
+                Column(body.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    when (m.screen) {
+                        "connect" -> Connect(m, work)
+                        "login" -> Login(m)
+                        "stores" -> {
+                            Status(m.status)
+                            m.stores.forEach { store -> Action(store.label, m.busy) { m.selectStore(store) } }
+                        }
+                        "queue" -> if (work != null) Queue(m, work, docs, queue)
+                        "invoices" -> if (work != null) Invoices(m, work, docs, queue)
+                        else -> if (work != null) Home(m, work, queue)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Connect(m: TarazModel, work: Workspace?) {
+    Panel {
+        Text("نشانی سرور محل کار را وارد کنید یا آن را در شبکهٔ محلی پیدا کنید.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Field("نشانی سرور", m.address, { m.address = it }, KeyboardType.Uri, ltr = true)
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(m.allowHttp, enabled = !m.busy, role = Role.Checkbox, onValueChange = { m.allowHttp = it }),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Checkbox(m.allowHttp, null, enabled = !m.busy)
+            Text("اجازهٔ HTTP در شبکهٔ محلی مورد اعتماد")
+        }
+        Action("آزمایش اتصال", m.busy) { m.test(work, true) }
+    }
+    Action("جستجوی شبکهٔ محلی", m.busy, secondary = true) { m.discover() }
+    m.found.forEach { server ->
+        OutlinedCard(onClick = { m.address = server.origin }, enabled = !m.busy, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                Text(server.name, fontWeight = FontWeight.SemiBold)
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { Text(server.origin) }
+            }
+        }
+    }
+    Status(m.status)
+}
+
+@Composable
+private fun Login(m: TarazModel) {
+    var name by remember { mutableStateOf("") }
+    var secret by remember(m.challenge) { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    Panel {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text(m.loginOrigin, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (m.challenge.isEmpty()) {
+            Field("نام کاربری", name, { name = it }, ltr = true)
+            Field("رمز عبور", secret, { secret = it }, KeyboardType.Password, ltr = true, hidden = !showPassword)
+            TextButton(onClick = { showPassword = !showPassword }) {
+                Text(if (showPassword) "پنهان کردن رمز" else "نمایش رمز")
+            }
+        } else {
+            Field("کد یک‌بار مصرف", secret, { secret = it }, KeyboardType.Number, ltr = true)
+        }
+        Action(if (m.challenge.isEmpty()) "ورود" else "تأیید کد", m.busy ||
+            secret.isBlank() || (m.challenge.isEmpty() && name.isBlank()) ||
+            (m.challenge.isNotEmpty() && !secret.ascii().matches(Regex("[0-9]{6}")))) {
+            val value = secret
+            secret = ""
+            m.login(name, value)
+        }
+    }
+    Status(m.status)
+}
+
+@Composable
+private fun Status(status: ConnectionStatus) {
+    val colors = MaterialTheme.colorScheme
+    Panel {
+        for ((label, value) in listOf("شبکه" to status.network, "سرویس تراز" to status.server, "پایگاه داده" to status.database)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                when (value) {
+                    true -> StatusPill("در دسترس", colors.primaryContainer, colors.onPrimaryContainer)
+                    false -> StatusPill("قطع", colors.errorContainer, colors.onErrorContainer)
+                    null -> StatusPill("بررسی نشده", colors.surfaceContainerHigh, colors.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Notice(message: String, modifier: Modifier = Modifier, error: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        color = if (error) colors.errorContainer else colors.secondaryContainer,
+        contentColor = if (error) colors.onErrorContainer else colors.onSecondaryContainer,
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            Icon(Icons.Outlined.Info, null, Modifier.size(20.dp))
+            Text(message, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun Invoices(m: TarazModel, work: Workspace, docs: List<Document>, queue: List<Outbox>) {
+    Panel {
+        Action("پیش‌نویس فروش جدید", m.busy || !work.permits("canCreateSaleInvoice")) { m.begin(work, "invoice", "sale") }
+        Action("پیش‌نویس خرید جدید", m.busy || !work.permits("canCreatePurchaseInvoice"), secondary = true) {
+            m.begin(work, "invoice", "purchase")
+        }
+    }
+    val invoices = docs.filter { it.kind == "invoice" }
+    if (invoices.isEmpty()) Notice("هنوز پیش‌نویسی روی گوشی ذخیره نشده است.")
+    invoices.forEach { doc ->
+        val form = JSONObject(doc.form)
+        val current = queue.firstOrNull { it.localId == doc.id }
+        val display = if (form.string("type") == "sale") "پیش‌نویس فروش" else "پیش‌نویس خرید"
+        Panel {
+            SectionTitle(display + " · " + (doc.number ?: doc.id.take(8)).fa())
+            Text(form.string("date"), style = MaterialTheme.typography.bodyMedium)
+            QueueState(current?.state, current?.let { stateLabel(it.state) } ?: "فرم روی گوشی")
+            if (current == null || current.state == "ACK") TextButton(
+                onClick = { m.begin(work, "invoice", form.string("type"), doc) },
+                enabled = !m.busy && work.permits(permission("invoice", form.string("type")))
+            ) { Text("باز کردن") }
+            else TextButton(onClick = { m.go("queue") }) { Text("وضعیت ارسال") }
+        }
+    }
+}
+
+internal fun timestamp(value: Long): String {
+    if (value <= 0) return "هنوز انجام نشده"
+    val localDate = java.time.Instant.ofEpochMilli(value).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+    return jalali(localDate) + "  " + SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(value)).fa()
+}
+
+@Composable
+private fun ConnectionDetails(m: TarazModel, work: Workspace) {
+    Panel {
+        SectionTitle(work.name)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text(work.origin, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    Status(m.status)
+    Panel {
+        Text("آخرین بارگیری", style = MaterialTheme.typography.labelLarge)
+        Text(timestamp(work.downloaded), style = MaterialTheme.typography.bodyMedium)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("آخرین تأیید همگام‌سازی", style = MaterialTheme.typography.labelLarge)
+        Text(timestamp(work.lastSync), style = MaterialTheme.typography.bodyMedium)
+    }
+    Action("آزمایش اتصال", m.busy, secondary = true) { m.test(work, false) }
+    Action("بارگیری دوباره", m.busy, secondary = true) { m.refresh(work) }
+    Action("تغییر کسب‌وکار", m.busy, secondary = true) { m.switchStore(work) }
+    Action("تغییر سرور یا حساب", m.busy, secondary = true) {
+        m.address = work.origin
+        m.allowHttp = work.origin.startsWith("http://")
+        m.go("connect")
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Queue(m: TarazModel, work: Workspace, docs: List<Document>, queue: List<Outbox>) {
+    var duplicate by remember { mutableStateOf<Outbox?>(null) }
+    var conflict by remember { mutableStateOf<Outbox?>(null) }
+    var connectionTab by rememberSaveable(work.scope) { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        SegmentedButton(connectionTab.not(), { connectionTab = false },
+            SegmentedButtonDefaults.itemShape(0, 2)) { Text("صف ارسال") }
+        SegmentedButton(connectionTab, { connectionTab = true },
+            SegmentedButtonDefaults.itemShape(1, 2)) { Text("اتصال") }
+    }
+    if (connectionTab) {
+        ConnectionDetails(m, work)
+        return
+    }
+    SectionTitle("عملیات ذخیره‌شده · ${queue.size.toString().fa()}")
+    if (queue.isEmpty()) Notice("صف ارسال خالی است.")
+    if (queue.any { it.state == "QUEUED" }) Action("ارسال موارد آماده", m.busy) { m.repo.schedule(work.scope) }
+    val docsById = remember(docs) { docs.associateBy { it.id } }
+    val latestByLocalId = remember(queue) { queue.asReversed().associateBy { it.localId } }
+    queue.forEach { task ->
+        val doc = docsById[task.localId]
+        val parent = task.dependsOn?.let(docsById::get)
+        val waiting = parent != null && parent.remoteId == null
+        val parentReview = waiting && latestByLocalId[parent?.id]?.state == "REVIEW"
+        val state = if (parentReview) "REVIEW" else task.state
+        Panel {
+            SectionTitle(documentLabel(task) + " · " + (doc?.number ?: task.localId.take(8)).fa())
+            Text(timestamp(task.created), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            if (task.kind == "receipt") {
+                val data = JSONObject(task.template)
+                Text("${data.string("amount").fa()} ${data.string("currency")}", style = MaterialTheme.typography.titleLarge)
+            }
+            QueueState(state, stateLabel(state))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (task.state == "ACK" && task.reason.isBlank()) Text(
+                    if (task.kind == "invoice") "پیش‌نویس روی سرور ذخیره شد" else "ثبت در سرور تأیید شد")
+                if (waiting) Text(if (parentReview) "پروندهٔ شخص وابسته نیازمند بررسی است." else "در انتظار شناسهٔ شخص از سرور")
+                if (task.reason.isNotBlank()) Text(task.reason)
+                task.supersedes?.let { Text("اصلاح عملیات ${it.take(8).fa()}") }
+                when (task.problem) {
+                    "AUTH" -> TextButton({ m.beginReauth(work) }, enabled = !m.busy) { Text("ورود دوباره با همین حساب") }
+                    "PERMISSION" -> TextButton({ m.refresh(work) }, enabled = !m.busy) { Text("بررسی دوبارهٔ مجوزها") }
+                    DUPLICATE -> TextButton({ duplicate = task }, enabled = !m.busy) { Text("بررسی موارد مشابه") }
+                    "CONFLICT" -> TextButton({ conflict = task }) { Text("مشاهدهٔ تعارض") }
+                    "VALIDATION" -> if (task.kind == "receipt" && doc != null && task.state == "REVIEW") {
+                        TextButton({ m.correctReceipt(doc, task) }, enabled = !m.busy) { Text("اصلاح رسید") }
+                    }
+                    "BACKEND", "UNKNOWN" -> TextButton({ m.retry(work, task) }, enabled = !m.busy) { Text("بررسی دوبارهٔ همین عملیات") }
+                    "" -> if (task.state == "QUEUED" && !waiting) {
+                        TextButton({ m.retry(work, task) }, enabled = !m.busy) { Text("تلاش دوباره") }
+                    }
+                }
+            }
+        }
+    }
+    duplicate?.let { task ->
+        val detail = runCatching { JSONObject(task.detail) }.getOrNull()
+        AlertDialog(onDismissRequest = { duplicate = null }, title = { Text("پرونده‌های مشابه") }, text = {
+            Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState())) {
+                detail?.optJSONArray("matches").objects().forEach { match ->
+                    val person = match.getJSONObject("person")
+                    Text(person.string("name"), fontWeight = FontWeight.Bold)
+                    Text(match.optJSONArray("reasons").objects().joinToString("، ") { it.string("title") })
+                    TextButton({ duplicate = null; m.useDuplicate(work, task, person.getString("id")) }) {
+                        Text("انتخاب همین شخص")
+                    }
+                }
+            }
+        }, confirmButton = {
+            TextButton({ duplicate = null; m.useDuplicate(work, task, null) },
+                enabled = !detail?.string("token").isNullOrBlank()) { Text("تأیید ایجاد شخص تازه") }
+        }, dismissButton = { TextButton({ duplicate = null }) { Text("بعداً") } })
+    }
+    conflict?.let { task ->
+        val current = JSONObject(task.detail.ifBlank { "{}" }).optJSONObject("current")
+        AlertDialog(onDismissRequest = { conflict = null }, title = { Text("تعارض با سامانه") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(task.reason)
+                current?.let {
+                    val label = when (it.string("status")) {
+                        "draft" -> "پیش‌نویس"
+                        "posted", "final", "finalized" -> "قطعی"
+                        else -> it.string("status")
+                    }
+                    Text("وضعیت سرور  $label")
+                    Text("نسخهٔ سرور  ${it.string("version").fa()}")
+                    if (it.string("invoiceNumber").isNotBlank()) Text("شمارهٔ سند  ${it.string("invoiceNumber").fa()}")
+                }
+                Text("نسخهٔ روی گوشی حفظ شده است. وضعیت سند را در دفتر بررسی کنید.")
+            }
+        }, confirmButton = { TextButton({ conflict = null }) { Text("بستن") } })
+    }
+}
+
+@Composable
+private fun QueueState(state: String?, label: String) {
+    val colors = MaterialTheme.colorScheme
+    when (state) {
+        "REVIEW" -> StatusPill(label, colors.errorContainer, colors.onErrorContainer)
+        "ACK" -> StatusPill(label, colors.primaryContainer, colors.onPrimaryContainer)
+        "SENDING" -> StatusPill(label, colors.secondaryContainer, colors.onSecondaryContainer)
+        "QUEUED" -> StatusPill(label, colors.tertiaryContainer, colors.onTertiaryContainer)
+        else -> StatusPill(label, colors.surfaceContainerHigh, colors.onSurfaceVariant)
+    }
+}
+
+private fun stateLabel(state: String) = when (state) {
+    "SENDING" -> "در حال ارسال"
+    "ACK" -> "تأییدشده"
+    "REVIEW" -> "نیازمند بررسی"
+    "RESOLVED" -> "بررسی‌شده"
+    else -> "در صف"
+}
+
+private fun documentLabel(task: Outbox) = when (task.kind) {
+    "person" -> "شخص"
+    "invoice" -> if (JSONObject(task.template).string("type") == "purchase") "پیش‌نویس خرید" else "پیش‌نویس فروش"
+    else -> if (JSONObject(task.template).string("type") == "pay") "رسید پرداخت" else "رسید دریافت"
+}
+
+private fun editorLabel(editor: Editor) = when (editor.kind) {
+    "person" -> "شخص جدید"
+    "invoice" -> if (editor.fields.string("type") == "purchase") "پیش‌نویس خرید" else "پیش‌نویس فروش"
+    else -> if (editor.fields.string("type") == "pay") "ثبت پرداخت" else "ثبت دریافت"
+}
+
+private fun withLocalPeople(work: Workspace, refs: List<Reference>, docs: List<Document>) = refs +
+    docs.filter { it.kind == "person" }.map { doc ->
+        val form = JSONObject(doc.form)
+        Reference(work.scope, "persons", "local:${doc.id}", form.string("name"),
+            obj("detail" to (doc.number ?: if (doc.remoteId == null) "در انتظار ثبت" else "پروندهٔ موجود")).toString())
+    }
+
+@Composable
+internal fun Action(label: String, disabled: Boolean, secondary: Boolean = false, onClick: () -> Unit) {
+    val modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+    val shape = MaterialTheme.shapes.medium
+    if (secondary) OutlinedButton(onClick, modifier, enabled = !disabled, shape = shape) { Text(label) }
+    else Button(onClick, modifier, enabled = !disabled, shape = shape) { Text(label) }
+}
+
+@Composable
+internal fun Field(label: String, value: String, change: (String) -> Unit, keyboard: KeyboardType = KeyboardType.Text,
+    ltr: Boolean = false, hidden: Boolean = false, leadingIcon: @Composable (() -> Unit)? = null) {
+    val colors = MaterialTheme.colorScheme
+    OutlinedTextField(value, change, label = { Text(label) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+        shape = MaterialTheme.shapes.medium, leadingIcon = leadingIcon,
+        colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = colors.outline,
+            focusedContainerColor = colors.surface, unfocusedContainerColor = colors.surface),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = if (ltr)
+            androidx.compose.ui.text.style.TextDirection.Ltr else androidx.compose.ui.text.style.TextDirection.Content),
+        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None)
+}
+
+@Composable
+internal fun Picker(label: String, selection: String, choices: List<Choice>, selected: (String) -> Unit,
+    addNew: (() -> Unit)? = null) {
+    var open by remember { mutableStateOf(false) }
+    val value = choices.firstOrNull { it.id == selection }
+    val colors = MaterialTheme.colorScheme
+    OutlinedCard(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.outlinedCardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.outline)) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.labelLarge)
+                Text(value?.label ?: "انتخاب کنید", style = MaterialTheme.typography.bodyMedium,
+                    color = if (value == null) colors.onSurfaceVariant else colors.onSurface)
+                value?.detail?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+            }
+            Icon(Icons.Outlined.KeyboardArrowDown, null, tint = colors.primary)
+        }
+    }
+    if (open) {
+        var query by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { open = false }, title = { Text(label) }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Field("جستجو", query, { query = it }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
+                if (addNew != null) TextButton({ open = false; addNew() }) { Text("شخص جدید") }
+                val matching = remember(choices, query) {
+                    choices.filter { it.label.searchKey().contains(query.searchKey()) || it.detail.searchKey().contains(query.searchKey()) }
+                }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
+                    if (matching.isEmpty()) item { Text("موردی پیدا نشد.", Modifier.padding(vertical = 12.dp)) }
+                    items(matching, key = { it.id }) { choice ->
+                        TextButton(onClick = { selected(choice.id); open = false }, modifier = Modifier.fillMaxWidth()) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(choice.label)
+                                    if (choice.detail.isNotBlank()) Text(choice.detail, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (choice.id == selection) Icon(Icons.Outlined.Check, "انتخاب‌شده")
+                            }
+                        }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton({ open = false }) { Text("بستن") } })
+    }
+}
+

@@ -1,0 +1,202 @@
+import { Router, type Request, type Response, type NextFunction } from 'express';
+import { getActivePgPool, storeContext } from '../db/connection';
+import { getDbData } from '../db/kv-store';
+import { commitRows } from '../db/commit-rows';
+import { isDeletedPerson, isInactivePerson } from '../db/person-integrity';
+import { workspaceUser } from '../middleware/personOperations';
+import { hasPagePermission } from '../utils/permissionUtils';
+import { getUnitRatioDirection } from '../utils/unitConversion';
+import { active, canonical, digest, draftTables, MobileContractError, operationTable, planDraft, readDraft } from './mobileDraft';
+
+export const mobileV2Router = Router();
+type Row = Record<string, any>;
+
+const sensitiveV1Paths = new Set(['/api/v1/mobile/status', '/api/v1/mobile/auth/my-permissions',
+  '/api/v1/mobile/receipts/bootstrap', '/api/receipts', '/api/persons/record']);
+
+let membershipSource = '';
+let membership = new Map<string, Set<string>>();
+function members() {
+  const source = process.env.TARAZ_MOBILE_STORE_MEMBERS ?? '{}';
+  if (source !== membershipSource) {
+    const parsed: unknown = JSON.parse(source);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Membership configuration must be an object.');
+    const next = new Map<string, Set<string>>();
+    for (const [user, stores] of Object.entries(parsed)) {
+      if (!Array.isArray(stores) || !stores.every(store => typeof store === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(store))) {
+        throw new Error('Membership configuration contains an invalid store ID.');
+      }
+      next.set(user, new Set(stores));
+    }
+    membership = next;
+    membershipSource = source;
+  }
+  return membership;
+}
+
+/** Mount after authMiddleware and before storeContextMiddleware. */
+export async function guardMobileStore(req: Request, res: Response, next: NextFunction) {
+  const pathname = req.path.toLowerCase().replace(/\/+$/, '');
+  const isMobileV2 = pathname.startsWith('/api/v2/mobile/');
+  const isNativeV1 = sensitiveV1Paths.has(pathname) && req.get('x-taraz-client') === 'android';
+  if (!isMobileV2 && !isNativeV1) return next();
+  try {
+    const user = await workspaceUser(req);
+    if (!user) return res.status(401).json({ error: 'برای ادامه وارد سامانه شوید.' });
+    let configured: Map<string, Set<string>>;
+    try { configured = members(); }
+    catch {
+      return res.status(503).json({ code: 'MEMBERSHIP_UNAVAILABLE', error: 'پیکربندی دسترسی کسب‌وکار در دسترس نیست.' });
+    }
+    const store = req.get('x-store-id');
+    if (!store || !configured.get(String(user.id))?.has(store)) {
+      return res.status(403).json({ code: 'STORE_FORBIDDEN', error: 'دسترسی همراه برای این کسب‌وکار فعال نشده است.' });
+    }
+    return next();
+  } catch (error) { next(error); }
+}
+
+const selected = (row: Row) => ({ id: String(row.id), name: String(row.name || row.title || row.id) });
+const permitted = (user: any, type: string) => hasPagePermission(user, type === 'sale' ? 'create_sale' : 'create_purchase');
+const stale = () => new MobileContractError(409, 'SNAPSHOT_CHANGED', 'مراجع تغییر کرده‌اند. بارگیری را از ابتدا انجام دهید.');
+const forEachKind: Record<string, (user: any) => boolean> = {
+  profile: user => permitted(user, 'sale') || permitted(user, 'purchase') || hasPagePermission(user, 'persons'),
+  persons: user => permitted(user, 'sale') || permitted(user, 'purchase') || hasPagePermission(user, 'persons'),
+  products: user => permitted(user, 'sale') || permitted(user, 'purchase'),
+  warehouses: user => permitted(user, 'sale') || permitted(user, 'purchase'),
+  person_roles: user => hasPagePermission(user, 'persons'),
+  person_groups: user => hasPagePermission(user, 'persons'),
+};
+const sorted = (rows: Row[]) => rows.sort((a, b) => String(a.id).localeCompare(String(b.id), 'en'));
+
+async function referenceSnapshot(user: any) {
+  const allowed = Object.keys(forEachKind).filter(kind => forEachKind[kind](user));
+  return Object.fromEntries(await Promise.all(allowed.map(async kind => {
+    if (kind === 'profile') {
+      const [profile, years] = await Promise.all([getDbData('company_profile'), getDbData('financial_years')]);
+      const financialYears = (Array.isArray(years) ? years : []).filter(row => row.status === 'open' && !row.isClosed)
+        .map(row => ({ startDate: String(row.startDate).slice(0, 10), endDate: String(row.endDate).slice(0, 10) }))
+        .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.endDate.localeCompare(b.endDate));
+      return [kind, [{ id: 'profile', name: profile?.storeName || profile?.store_name || 'کسب‌وکار',
+        currency: profile?.currency || '', financialYears }]];
+    }
+    const raw = await getDbData(kind, { skipChildHydration: true });
+    const rows = (Array.isArray(raw) ? raw : []).filter(active);
+    if (kind === 'persons') {
+      return [kind, sorted(rows.filter(row => !isDeletedPerson(row) && !isInactivePerson(row)).map(row => ({
+        ...selected(row), name: row.name || row.companyName || [row.firstName, row.lastName].filter(Boolean).join(' ') || String(row.id),
+        code: String(row.personCode || row.accountingCode || ''),
+      })))];
+    }
+    if (kind === 'products') {
+      return [kind, sorted(rows.filter(row => typeof row.unit === 'string' && row.unit.trim()).map(row => {
+        const units = [{ name: row.unit, factor: 1 }];
+        const ratio = Number(row.unitRatio);
+        if (row.secondaryUnit && row.secondaryUnit !== row.unit && Number.isFinite(ratio) && ratio > 0) {
+          units.push({ name: row.secondaryUnit, factor: getUnitRatioDirection(row) === 'main_to_secondary' ? 1 / ratio : ratio });
+        }
+        const priceFields = {
+          ...(permitted(user, 'sale') ? { salePrice: Number(row.salePrice ?? row.price ?? 0) } : {}),
+          ...(permitted(user, 'purchase') ? { purchasePrice: Number(row.purchasePrice ?? 0) } : {}),
+        };
+        return { ...selected(row), code: String(row.code || ''), barcode: String(row.barcode || ''), units,
+          ...priceFields, taxPercent: Number(row.taxPercent || 0) };
+      }))];
+    }
+    return [kind, sorted(rows.map(row => ({ ...selected(row), code: String(row.code || '') })))];
+  }))) as Record<string, Row[]>;
+}
+
+function guard(req: Request, res: Response, next: NextFunction, action: () => Promise<unknown>) {
+  res.set('Cache-Control', 'no-store');
+  void action().catch(error => {
+    if (error instanceof MobileContractError) {
+      res.status(error.status).json({ code: error.code, error: error.message, current: error.current });
+    } else if (['42P01', '08000', '08006', '57P01'].includes(error?.code)) {
+      res.status(503).json({ code: 'MOBILE_STORAGE_UNAVAILABLE', error: 'ذخیره‌سازی همراه در دسترس نیست.' });
+    } else next(error);
+  });
+}
+
+mobileV2Router.get('/reference-data', (req, res, next) => guard(req, res, next, async () => {
+  const user = await workspaceUser(req);
+  if (!user) return res.sendStatus(401);
+  const kind = typeof req.query.kind === 'string' ? req.query.kind : '';
+  if (!Object.hasOwn(forEachKind, kind)) return res.status(400).json({ error: 'نوع مرجع نامعتبر است.' });
+  if (!forEachKind[kind](user)) return res.status(403).json({ error: 'مجوز خواندن این مرجع را ندارید.' });
+  const limit = Number(req.query.limit ?? 100);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) return res.status(400).json({ error: 'حد صفحه نامعتبر است.' });
+  const storeId = storeContext.getStore() ?? 'default';
+  const userId = String(user.id);
+  const snapshot = await referenceSnapshot(user);
+  const snapshotVersion = digest([storeId, userId, canonical(snapshot)]);
+  let offset = 0;
+  if (req.query.cursor != null) {
+    const cursor = typeof req.query.cursor === 'string' ? /^([a-f0-9]{64})\.([a-z_]+)\.(\d{1,8})$/.exec(req.query.cursor) : null;
+    if (!cursor || cursor[2] !== kind) return res.status(400).json({ error: 'نشانگر صفحه نامعتبر است.' });
+    if (cursor[1] !== snapshotVersion) throw stale();
+    offset = Number(cursor[3]);
+  }
+  const records = snapshot[kind];
+  return res.json({
+    userId, storeId, snapshotVersion, items: records.slice(offset, offset + limit),
+    nextCursor: offset + limit < records.length ? `${snapshotVersion}.${kind}.${offset + limit}` : null,
+  });
+}));
+
+function saveDraft(req: Request, res: Response, next: NextFunction) {
+  guard(req, res, next, async () => {
+    const user = await workspaceUser(req);
+    if (!user) return res.sendStatus(401);
+    const operation = req.get('x-offline-operation');
+    const body = req.body as Row;
+    if (!operation || operation !== body?.operationId || req.get('x-offline-user') !== String(user.id)) {
+      return res.status(400).json({ error: 'شناسه یا مالک عملیات با درخواست هم‌خوانی ندارد.' });
+    }
+    const type = body?.type;
+    if (type !== 'sale' && type !== 'purchase') return res.status(422).json({ error: 'نوع پیش‌نویس معتبر نیست.' });
+    if (!permitted(user, type)) return res.status(403).json({ error: 'مجوز ذخیرهٔ این پیش‌نویس را ندارید.' });
+    const table = draftTables(type);
+    const profile = await getDbData('company_profile');
+    const names = [table.headers, table.items, 'invoices', 'invoice_items', operationTable,
+      'products', 'persons', 'warehouses', 'financial_years'];
+    const store = storeContext.getStore() ?? 'default';
+    const result = await commitRows(names, data => planDraft({
+      ...data, company_profile: [profile],
+      persons: (data.persons || []).filter(row => !isDeletedPerson(row) && !isInactivePerson(row)),
+    }, body, String(user.id), typeof req.params.id === 'string' ? req.params.id : null, store, product => getUnitRatioDirection(product)));
+    return res.set('X-Offline-Ack', operation).status(result.status).json({ data: result.data });
+  });
+}
+
+mobileV2Router.post('/invoice-drafts', saveDraft);
+mobileV2Router.patch('/invoice-drafts/:id', saveDraft);
+
+mobileV2Router.get('/invoice-drafts/:id', (req, res, next) => guard(req, res, next, async () => {
+  const user = await workspaceUser(req);
+  if (!user) return res.sendStatus(401);
+  const type = req.query.type;
+  if (type !== 'sale' && type !== 'purchase') return res.status(400).json({ error: 'نوع پیش‌نویس معتبر نیست.' });
+  if (!permitted(user, type)) return res.status(403).json({ error: 'مجوز خواندن این پیش‌نویس را ندارید.' });
+  const table = draftTables(type);
+  const [headers, items] = await Promise.all([getDbData(table.headers, { skipChildHydration: true }), getDbData(table.items)]);
+  const result = readDraft({ [table.headers]: headers, [table.items]: items }, type, String(req.params.id));
+  return result ? res.json({ data: result }) : res.status(404).json({ error: 'پیش‌نویس پیدا نشد.' });
+}));
+
+mobileV2Router.get('/operations/:id', (req, res, next) => guard(req, res, next, async () => {
+  const user = await workspaceUser(req);
+  if (!user) return res.sendStatus(401);
+  if (typeof req.params.id !== 'string' || !/^[0-9a-f]{32}$/.test(req.params.id)) return res.status(400).json({ error: 'شناسهٔ عملیات معتبر نیست.' });
+  const store = storeContext.getStore() ?? 'default';
+  const id = digest([store, String(user.id), req.params.id]);
+  const pool = getActivePgPool();
+  const result = pool
+    ? (await pool.query('SELECT result_json FROM mobile_invoice_draft_operations WHERE id = $1', [id])).rows[0]
+    : ((await getDbData(operationTable) || []) as Row[]).find(row => row.id === id);
+  if (!result) return res.status(404).json({ error: 'نتیجهٔ ثبت پیدا نشد.' });
+  const data = JSON.parse(result.result_json);
+  if (!permitted(user, data.type)) return res.status(403).json({ error: 'مجوز خواندن نتیجه را ندارید.' });
+  return res.set('X-Offline-Ack', req.params.id).json({ data });
+}));
+

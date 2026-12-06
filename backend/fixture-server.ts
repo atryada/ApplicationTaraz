@@ -1,0 +1,74 @@
+// Run from a fresh isolated fixture directory containing the ERP source and dependencies.
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { authMiddleware } from './src/middleware/auth.middleware';
+import { storeContextMiddleware } from './src/middleware/store-context.middleware';
+import { offlineMutationReceipt } from './src/middleware/offlineMutationReceipt';
+import authRoutes from './src/routes/auth.routes';
+import databaseRoutes from './src/routes/database.routes';
+import dataRoutes from './src/routes/data.routes';
+import { mobileRouter } from './src/routes/mobile.routes';
+import { guardMobileStore, mobileV2Router } from './src/routes/mobileV2.routes';
+
+if (process.env.TARAZ_FIXTURE !== '1' || existsSync('data.json')) {
+  throw new Error('Use TARAZ_FIXTURE=1 in a fresh fixture directory without data.json.');
+}
+process.env.TARAZ_MOBILE_STORE_MEMBERS = JSON.stringify({ 'integration-user': ['default'] });
+writeFileSync('data.json', JSON.stringify({
+  users: [{ id: 'integration-user', username: 'fixture', password: 'fixture', role: 'admin', isActive: true }],
+  company_profile: { storeName: 'کسب‌وکار آزمایشی', currency: 'تومان' },
+  financial_years: [{ id: 'y', status: 'open', startDate: '2026-01-01', endDate: '2026-12-31' }],
+  cashboxes: [{ id: 'cash', name: 'صندوق آزمایشی', balance: 500, accountingCode: '110101' }],
+  accounts: [{ id: 'bank', name: 'بانک آزمایشی', bankName: 'بانک آزمایشی', balance: 500, accountingCode: '110201' }],
+  warehouses: [{ id: 'w1', name: 'انبار آزمایشی', isActive: true }],
+  products: [{ id: 'k1', name: 'کالای آزمایشی', barcode: '6200000', unit: 'عدد', price: 2500, salePrice: 2500 }],
+  person_roles: [{ id: 'customer', name: 'مشتری', code: '10' }],
+  person_groups: [],
+}), { flag: 'wx' });
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json(), cookieParser());
+app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
+let receiptRepliesLost = 0;
+const receiptWires: string[] = [];
+app.get('/fixture-state', (_req, res) => {
+  const state = JSON.parse(readFileSync('data.json', 'utf8'));
+  const financialTables = ['accounts', 'cashboxes', 'persons', 'transactions', 'receipt_transactions',
+    'payment_transactions', 'warehouse_stocks', 'accounting_documents', 'product_price_history',
+    'sales_invoice_payments', 'purchase_invoice_payments', 'inventory_transactions'];
+  res.json({
+    persons: state.persons?.length || 0,
+    receipts: state.receipt_transactions?.length || 0,
+    invoices: state.sales_invoices?.length || 0,
+    invoiceStatus: state.sales_invoices?.[0]?.status,
+    stockRows: state.warehouse_stocks?.length || 0,
+    accountingDocuments: state.accounting_documents?.length || 0,
+    financialDigest: createHash('sha256').update(JSON.stringify(financialTables.map(table => state[table] ?? []))).digest('hex'),
+    receiptRepliesLost, receiptWires,
+  });
+});
+app.use(authMiddleware, guardMobileStore, storeContextMiddleware, offlineMutationReceipt);
+app.use((req, res, next) => {
+  if (req.path !== '/api/receipts' || req.method !== 'POST') return next();
+  receiptWires.push(JSON.stringify(req.body));
+  const send = res.json.bind(res);
+  res.json = (value: any) => {
+    if (res.statusCode === 201 && receiptRepliesLost === 0) {
+      // The route has already committed. Close the connection before sending any bytes.
+      receiptRepliesLost++;
+      req.socket.destroy();
+    }
+    // Let Express finish the response lifecycle so the ERP releases its write guard.
+    return send(value);
+  };
+  return next();
+});
+app.use(authRoutes, databaseRoutes, dataRoutes);
+app.use('/api/v1/mobile', mobileRouter);
+app.use('/api/v2/mobile', mobileV2Router);
+app.use((error: any, _req: any, res: any, _next: any) => res.status(error?.status || 500).json({ error: error.message }));
+app.listen(Number(process.env.TARAZ_FIXTURE_PORT || 18745), '127.0.0.1', () => console.log('Taraz fixture ready'));
+
