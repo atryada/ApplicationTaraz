@@ -52,21 +52,42 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         val ids = mutableSetOf<String>()
         var page = 1
         do {
-            val url = (work.origin + "/api/data/persons").toHttpUrl().newBuilder()
-                .addQueryParameter("search", query)
-                .addQueryParameter("searchField", field)
-                .addQueryParameter("page", page.toString())
-                .addQueryParameter("pageSize", "100")
-                .build()
-            val reply = api.authorized(work.origin, work.user, url.encodedPath + "?" + url.encodedQuery, work.store)
-            val data = reply.requireSuccess()
-            require(reply.store == work.store && data.optInt("page") == page) { "پاسخ جستجو معتبر نیست." }
+            val data = personSearchPage(work, query, field, page)
             data.getJSONArray("items").objects().forEach { person ->
                 person.string("id").takeIf(String::isNotBlank)?.let(ids::add)
             }
             page++
         } while (data.getBoolean("hasMore"))
         return ids
+    }
+
+    suspend fun loadPersonMobileNumbers(work: Workspace, person: Reference): List<String> {
+        require(work.permits("canManagePersons") || work.permits("canViewPersonProfile")) {
+            "مشاهدهٔ شمارهٔ همراه به مجوز پروندهٔ شخص نیاز دارد."
+        }
+        val id = person.personServerId()
+        if (id.startsWith("local:")) return mobileNumbers(person.data())
+        val queries = listOf(person.personCode(), person.name).filter(String::isNotBlank).distinct()
+        for (query in queries) {
+            var page = 1
+            do {
+                val data = personSearchPage(work, query, "all", page)
+                val match = data.getJSONArray("items").objects().firstOrNull { it.string("id") == id }
+                if (match != null) return mobileNumbers(match)
+                page++
+            } while (data.getBoolean("hasMore"))
+        }
+        return emptyList()
+    }
+
+    private suspend fun personSearchPage(work: Workspace, query: String, field: String, page: Int): JSONObject {
+        val url = (work.origin + "/api/data/persons").toHttpUrl().newBuilder()
+            .addQueryParameter("search", query).addQueryParameter("searchField", field)
+            .addQueryParameter("page", page.toString()).addQueryParameter("pageSize", "100").build()
+        val reply = api.authorized(work.origin, work.user, url.encodedPath + "?" + url.encodedQuery, work.store)
+        val data = reply.requireSuccess()
+        require(reply.store == work.store && data.optInt("page") == page) { "پاسخ جستجو معتبر نیست." }
+        return data
     }
 
     suspend fun loadPersonLedger(work: Workspace, id: String): PersonLedger {

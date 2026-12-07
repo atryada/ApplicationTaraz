@@ -11,8 +11,8 @@ android {
         applicationId = "ir.taraz.hamrah"
         minSdk = 26
         targetSdk = 35
-        versionCode = providers.gradleProperty("tarazVersionCode").orNull?.toInt() ?: 11
-        versionName = providers.gradleProperty("tarazVersionName").orNull ?: "1.7.1"
+        versionCode = providers.gradleProperty("tarazVersionCode").orNull?.toInt() ?: 12
+        versionName = providers.gradleProperty("tarazVersionName").orNull ?: "1.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }

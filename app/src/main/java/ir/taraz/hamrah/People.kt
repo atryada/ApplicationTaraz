@@ -8,6 +8,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
@@ -19,8 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import java.text.Collator
-import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -55,7 +54,7 @@ internal fun rememberPersonBalances(m: TarazModel, work: Workspace): PersonBalan
 
 internal data class PersonBalances(val permitted: Boolean, val amounts: Map<String, String>, val updated: Long,
     val refreshing: Boolean, val message: String, val refresh: () -> Unit) {
-    fun amount(person: Reference): String? = amounts[person.data().string("remoteId").ifBlank { person.id }]
+    fun amount(person: Reference): String? = amounts[person.personServerId()]
 }
 
 @Composable
@@ -84,20 +83,32 @@ internal fun BalanceHeader(balances: PersonBalances) {
 internal fun PeopleDirectory(m: TarazModel, work: Workspace, people: List<Reference>, modifier: Modifier) {
     val canSearchDetails = work.permits("canManagePersons") || work.permits("canViewPersonProfile")
     var selectedPerson by rememberSaveable(work.scope) { mutableStateOf<String?>(null) }
+    var smsPerson by rememberSaveable(work.scope) { mutableStateOf<String?>(null) }
+    var order by rememberSaveable(work.scope) { mutableStateOf(PersonOrder.NAME) }
     val balances = rememberPersonBalances(m, work)
+    val orders = if (balances.permitted) PersonOrder.entries else listOf(PersonOrder.NAME, PersonOrder.CODE)
+    val selectedOrder = order.takeIf { it in orders } ?: PersonOrder.NAME
     PeopleList(people, "", modifier, if (work.permits("canManagePersons") && !m.busy) m::newPerson else null,
         onSelect = { selectedPerson = it },
         balanceLabel = { person ->
             if (balances.permitted && work.currency.isNotBlank()) PersonBalance(balances.amount(person), work.currency)
         },
-        directoryHeader = { BalanceHeader(balances) },
+        directoryHeader = {
+            Picker("مرتب‌سازی اشخاص", selectedOrder.name, orders.map { Choice(it.name, it.label) },
+                { order = PersonOrder.valueOf(it) }, searchable = false)
+            BalanceHeader(balances)
+        },
         searchDetails = if (canSearchDetails) { query, field -> m.repo.searchPersonIds(work, query, field) } else null,
-        showLedgerLink = true)
+        showLedgerLink = true, order = selectedOrder, amounts = balances.amounts,
+        onSms = if (canSearchDetails) { person -> smsPerson = person.id } else null)
     people.firstOrNull { it.id == selectedPerson }?.let { person ->
         PersonLedgerDialog(m, work, person, onReceipt = { direction ->
             selectedPerson = null
             m.begin(work, "receipt", direction, personId = person.id)
         }, onClose = { selectedPerson = null })
+    }
+    if (canSearchDetails) people.firstOrNull { it.id == smsPerson }?.let { person ->
+        PersonSmsDialog(m, work, person, balances) { smsPerson = null }
     }
 }
 
@@ -176,7 +187,10 @@ internal fun PeopleList(
     balanceLabel: @Composable (Reference) -> Unit = {},
     directoryHeader: @Composable () -> Unit = {},
     searchDetails: (suspend (String, String) -> Set<String>)? = null,
-    showLedgerLink: Boolean = false
+    showLedgerLink: Boolean = false,
+    order: PersonOrder = PersonOrder.NAME,
+    amounts: Map<String, String> = emptyMap(),
+    onSms: ((Reference) -> Unit)? = null
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var field by rememberSaveable { mutableStateOf("all") }
@@ -198,14 +212,14 @@ internal fun PeopleList(
             searchStatus = "جستجو در اطلاعات ذخیره‌شدهٔ گوشی"
         }
     }
-    val sorted = remember(people, selection) {
-        val collator = Collator.getInstance(Locale("fa"))
+    val sorted = remember(people, selection, order, amounts) {
         val ids = people.mapTo(mutableSetOf()) { it.id }
         val selectedRemote = people.firstOrNull { it.id == selection }?.data()?.string("remoteId")
-        people.filter { person ->
+        val visible = people.filter { person ->
             val remote = person.data().string("remoteId")
             person.id == selection || (person.id != selectedRemote && (remote.isBlank() || remote !in ids))
-        }.sortedWith(compareBy(collator) { it.name })
+        }
+        orderPeople(visible, order, amounts)
     }
     val matches = remember(sorted, query, field, remoteMatches) {
         val tokens = query.split(Regex("\\s+")).map(String::searchKey).filter(String::isNotBlank)
@@ -251,7 +265,7 @@ internal fun PeopleList(
         directoryHeader()
         if (matches.isEmpty()) Notice(if (query.isBlank()) "هنوز شخصی در فهرست نیست." else "شخصی با این مشخصات پیدا نشد.")
         // Start new searches at their first result.
-        key(query) {
+        key(query, order) {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(matches, key = { it.id }) { person ->
                     val selected = person.id == selection
@@ -269,6 +283,11 @@ internal fun PeopleList(
                                 balanceLabel(person)
                             }
                             if (selected) Icon(Icons.Outlined.Check, "انتخاب‌شده", tint = colors.primary)
+                            if (onSms != null) {
+                                IconButton(onClick = { onSms(person) }) {
+                                    Icon(Icons.Outlined.Email, "پیامک به ${person.name}", tint = colors.primary)
+                                }
+                            }
                             if (showLedgerLink) Icon(Icons.AutoMirrored.Outlined.ArrowForward, "گزارش معین")
                         }
                     }

@@ -435,7 +435,7 @@ private fun withLocalPeople(work: Workspace, refs: List<Reference>, docs: List<D
         val form = JSONObject(doc.form)
         Reference(work.scope, "persons", "local:${doc.id}", form.string("name"),
             obj("detail" to (doc.number ?: if (doc.remoteId == null) "در انتظار ثبت" else "پروندهٔ موجود"),
-                "remoteId" to doc.remoteId).toString())
+                "remoteId" to doc.remoteId, "code" to doc.number, "mobile" to form.string("mobile")).toString())
     }
 
 @Composable
@@ -461,7 +461,8 @@ internal fun Field(label: String, value: String, change: (String) -> Unit, keybo
 }
 
 @Composable
-internal fun Picker(label: String, selection: String, choices: List<Choice>, selected: (String) -> Unit) {
+internal fun Picker(label: String, selection: String, choices: List<Choice>, selected: (String) -> Unit,
+    searchable: Boolean = true) {
     var open by remember { mutableStateOf(false) }
     val value = choices.firstOrNull { it.id == selection }
     val colors = MaterialTheme.colorScheme
@@ -485,7 +486,7 @@ internal fun Picker(label: String, selection: String, choices: List<Choice>, sel
         var query by remember { mutableStateOf("") }
         AlertDialog(onDismissRequest = { open = false }, title = { Text(label) }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Field("جستجو", query, { query = it }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
+                if (searchable) Field("جستجو", query, { query = it }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
                 val matching = remember(choices, query) {
                     choices.filter { it.label.searchKey().contains(query.searchKey()) || it.detail.searchKey().contains(query.searchKey()) }
                 }

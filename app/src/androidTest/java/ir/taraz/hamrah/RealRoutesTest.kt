@@ -13,6 +13,20 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RealRoutesTest {
     @Test
+    fun sortPeopleByNumericCodesAndBalanceDirection() {
+        fun person(id: String, code: String) = Reference("work", "persons", id, id,
+            obj("code" to code).toString())
+        val people = listOf(person("A", "۱۰"), person("B", "۲"), person("C", "۵"), person("D", ""))
+        val amounts = mapOf("A" to "-30000", "B" to "2000", "C" to "15000")
+        assertEquals(listOf("B", "C", "A", "D"), orderPeople(people, PersonOrder.CODE, amounts).map { it.id })
+        assertEquals(listOf("C", "B", "A", "D"), orderPeople(people, PersonOrder.DEBT, amounts).map { it.id })
+        assertEquals("A", orderPeople(people, PersonOrder.CREDIT, amounts).first().id)
+        val message = requireNotNull(balanceSmsText("مینا", "تراز", "-30000", "تومان", 1))
+        assertTrue(message.contains("۳۰٬۰۰۰ تومان بستانکار"))
+        assertNull(balanceSmsText("مینا", "تراز", "0", "تومان", 0))
+    }
+
+    @Test
     fun checkOrderingKeepsMissingDueDatesLastInBothDirections() {
         fun check(id: String, date: String) = CheckRow(id, id, "", "1000", "تومان", date, "received", "", "")
         val rows = listOf(check("late", "2026-12-20"), check("unknown", ""), check("early", "2026-12-10"))
@@ -120,6 +134,9 @@ class RealRoutesTest {
         assertEquals(3, repo.dao.documents(work.scope).first().size)
         repo.sendNext(work.scope)
         val remotePerson = requireNotNull(repo.dao.document(work.scope, personId)?.remoteId)
+        val contact = repo.dao.references(work.scope).first().firstOrNull { it.id == remotePerson }
+            ?: Reference(work.scope, "persons", remotePerson, "مینا آزمایشی", "{}")
+        assertEquals(listOf("09121234567"), repo.loadPersonMobileNumbers(work, contact))
         assertEquals(setOf(remotePerson), repo.searchPersonIds(work, "+989121234567", "mobile"))
         assertEquals(setOf(remotePerson), repo.searchPersonIds(work, "۰۲۱۴۴۵۵۶۶۷۷", "phone"))
         assertEquals(setOf(remotePerson), repo.searchPersonIds(work, "mina@example.test", "all"))

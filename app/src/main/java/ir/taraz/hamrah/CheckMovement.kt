@@ -132,7 +132,7 @@ private fun CheckMovementForm(m: TarazModel, work: Workspace, direction: CheckDi
                     else "برای وضعیت فعلی، گردش جدیدی در تراز تعریف نشده است.")
             } else {
                 Picker("وضعیت جدید", target, row.transitions.map { Choice(it, checkStatusLabel(it)) },
-                    { if (!saving) { target = it; message = "" } })
+                    { if (!saving) { target = it; message = "" } }, searchable = false)
                 if (target.isNotBlank()) {
                     PersianDateField(date, work, false) { date = it }
                     if (optionsError.isNotBlank()) Notice(optionsError, error = true)
