@@ -32,6 +32,10 @@ writeFileSync('data.json', JSON.stringify({
   received_checks: [
     { id: 'received-1', checkNumber: '10025', sayadId: '0123456789012345', payerName: 'رضا آزمایشی',
       bankName: 'بانک نمونه', amount: 125000, status: 'received', dueDate: '2026-12-10' },
+    { id: 'received-passed', checkNumber: '10026', bankName: 'بانک نمونه',
+      amount: 150000, status: 'cashed', dueDate: '2026-12-08' },
+    { id: 'received-cancelled', checkNumber: '10027', bankName: 'بانک نمونه',
+      amount: 175000, status: 'cancelled', dueDate: '2026-12-09' },
     { id: 'received-deleted', amount: 5, status: 'received', isDeleted: true },
   ],
   issued_checks: [

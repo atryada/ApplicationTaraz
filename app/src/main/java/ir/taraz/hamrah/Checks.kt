@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
@@ -54,6 +55,25 @@ internal fun sortChecksByDueDate(rows: List<CheckRow>, earliestFirst: Boolean): 
     return rows.sortedWith(order.thenBy { it.number })
 }
 
+internal enum class CheckStatusTab(val label: String) {
+    ACTIVE("در جریان"),
+    RETURNED("برگشتی"),
+    PASSED("پاس‌شده"),
+    CANCELLED("باطل‌شده"),
+    OTHER("سایر");
+
+    companion object {
+        fun forStatus(status: String) = when (status) {
+            "cashed", "cleared" -> PASSED
+            "cancelled", "canceled", "voided" -> CANCELLED
+            "bounced", "bounced_assigned", "returned", "returned_to_issuer" -> RETURNED
+            "pending", "issued", "delivered", "accepted", "in_clearing", "received", "deposited",
+            "assigned", "re_assigned", "legal_action", "stop_payment", "lost", "overdue" -> ACTIVE
+            else -> OTHER
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ChecksScreen(m: TarazModel, work: Workspace, modifier: Modifier) {
@@ -63,7 +83,7 @@ internal fun ChecksScreen(m: TarazModel, work: Workspace, modifier: Modifier) {
     var rows by remember(work.scope, direction) { mutableStateOf(emptyList<CheckRow>()) }
     var error by remember(work.scope, direction) { mutableStateOf("") }
     var loading by remember(work.scope, direction) { mutableStateOf(true) }
-    var groupByStatus by rememberSaveable(work.scope) { mutableStateOf(true) }
+    var statusTab by rememberSaveable(work.scope, direction) { mutableStateOf(CheckStatusTab.ACTIVE) }
     var earliestFirst by rememberSaveable(work.scope) { mutableStateOf(true) }
     var selected by remember(work.scope, direction) { mutableStateOf<CheckRow?>(null) }
     var saved by remember(work.scope, direction) { mutableStateOf(false) }
@@ -84,16 +104,13 @@ internal fun ChecksScreen(m: TarazModel, work: Workspace, modifier: Modifier) {
         }
     }
 
-    val matches = remember(rows, query, earliestFirst) {
+    val matches = remember(rows, query, earliestFirst, statusTab) {
         val tokens = query.split(Regex("\\s+")).map(String::searchKey).filter(String::isNotBlank)
         sortChecksByDueDate(rows.filter { item ->
             val values = listOf(item.number, item.sayadId, item.party, item.bank, item.formattedDate, item.statusText)
                 .map(String::searchKey)
-            tokens.all { term -> values.any { term in it } }
+            CheckStatusTab.forStatus(item.status) == statusTab && tokens.all { term -> values.any { term in it } }
         }, earliestFirst)
-    }
-    val groups = remember(matches, groupByStatus) {
-        if (groupByStatus) matches.groupBy { it.statusText } else mapOf("" to matches)
     }
     Column(modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -102,30 +119,30 @@ internal fun ChecksScreen(m: TarazModel, work: Workspace, modifier: Modifier) {
                     SegmentedButtonDefaults.itemShape(index, CheckDirection.entries.size)) { Text(type.label) }
             }
         }
-        Field("جستجوی شماره، صیاد، شخص یا بانک", query, { query = it })
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween) {
-            FilterChip(selected = groupByStatus, onClick = { groupByStatus = !groupByStatus },
-                label = { Text("گروه‌بندی وضعیت") })
-            TextButton(onClick = { earliestFirst = !earliestFirst }) {
-                Text(if (earliestFirst) "سررسید: نزدیک‌تر" else "سررسید: دورتر")
+        PrimaryTabRow(selectedTabIndex = statusTab.ordinal) {
+            CheckStatusTab.entries.forEach { tab ->
+                Tab(selected = statusTab == tab, onClick = { statusTab = tab }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(tab.label, Modifier.padding(horizontal = 2.dp, vertical = 6.dp),
+                        textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
+        Field("جستجوی شماره، صیاد، شخص یا بانک", query, { query = it })
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (loading) "در حال دریافت فهرست" else "${matches.size.toString().fa()} چک",
                 Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-            TextButton(onClick = { attempt++ }, enabled = !loading) { Text("به‌روزرسانی فهرست") }
+            TextButton(onClick = { earliestFirst = !earliestFirst }) {
+                Text(if (earliestFirst) "سررسید: نزدیک‌تر" else "سررسید: دورتر")
+            }
+            TextButton(onClick = { attempt++ }, enabled = !loading) { Text("بازخوانی") }
         }
         if (error.isNotBlank()) Notice(error, error = true)
         else if (!loading && matches.isEmpty()) Notice(if (query.isBlank()) "چکی در این فهرست نیست." else "چکی با این مشخصات پیدا نشد.")
         if (saved) Text("تغییر وضعیت در تراز ثبت شد.", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.bodyMedium)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            groups.forEach { (status, checks) ->
-                if (status.isNotBlank()) item(key = "status:$status") {
-                    SectionTitle("$status · ${checks.size.toString().fa()}")
-                }
-                items(checks, key = { "check:${it.id}" }) { row ->
+        key(statusTab) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(matches, key = { "check:${it.id}" }) { row ->
                     CheckCard(row, direction, Modifier.clickable { selected = row; saved = false })
                 }
             }

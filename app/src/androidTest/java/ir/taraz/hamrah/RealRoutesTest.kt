@@ -20,6 +20,11 @@ class RealRoutesTest {
         assertEquals(listOf("late", "early", "unknown"), sortChecksByDueDate(rows, false).map { it.id })
         assertTrue("accepted" in legacyCheckTransitions(CheckDirection.ISSUED, "issued", true, ""))
         assertFalse("accepted" in legacyCheckTransitions(CheckDirection.ISSUED, "issued", false, ""))
+        assertEquals(CheckStatusTab.ACTIVE, CheckStatusTab.forStatus("deposited"))
+        listOf("cashed", "cleared").forEach { assertEquals(CheckStatusTab.PASSED, CheckStatusTab.forStatus(it)) }
+        listOf("cancelled", "canceled", "voided").forEach { assertEquals(CheckStatusTab.CANCELLED, CheckStatusTab.forStatus(it)) }
+        assertEquals(CheckStatusTab.RETURNED, CheckStatusTab.forStatus("bounced"))
+        assertEquals(CheckStatusTab.OTHER, CheckStatusTab.forStatus("settled_other_way"))
     }
 
     @Test
@@ -73,7 +78,10 @@ class RealRoutesTest {
         assertTrue(stores.getJSONArray("databases").objects().any { it.string("id") == "default" })
         val work = repo.prepare(origin, session.user, "default", "کسب‌وکار آزمایشی") {}
         repo.activate(work.scope)
-        val received = repo.loadChecks(work, CheckDirection.RECEIVED).single()
+        val receivedRows = repo.loadChecks(work, CheckDirection.RECEIVED)
+        val received = receivedRows.single { CheckStatusTab.forStatus(it.status) == CheckStatusTab.ACTIVE }
+        assertEquals("received-passed", receivedRows.single { CheckStatusTab.forStatus(it.status) == CheckStatusTab.PASSED }.id)
+        assertEquals("received-cancelled", receivedRows.single { CheckStatusTab.forStatus(it.status) == CheckStatusTab.CANCELLED }.id)
         val issued = repo.loadChecks(work, CheckDirection.ISSUED).single()
         assertEquals("0123456789012345", received.sayadId)
         assertEquals("125000", received.amount)
@@ -82,7 +90,8 @@ class RealRoutesTest {
         assertEquals("bounced", issued.status)
         val viewer = repo.api.acceptSession(origin, repo.api.login(origin, "fixture-viewer", "fixture", ""))
         val viewerWork = work.copy(user = viewer.user, scope = scopeKey(origin, viewer.user, work.store))
-        assertEquals("received-1", repo.loadChecks(viewerWork, CheckDirection.RECEIVED).single().id)
+        assertEquals("received-1", repo.loadChecks(viewerWork, CheckDirection.RECEIVED)
+            .single { CheckStatusTab.forStatus(it.status) == CheckStatusTab.ACTIVE }.id)
         val denied = runCatching { repo.loadChecks(viewerWork, CheckDirection.ISSUED) }.exceptionOrNull()
         assertEquals(403, (denied as? ApiFailure)?.code)
         val personId = operationId()

@@ -43,7 +43,8 @@ internal fun CheckMovementDialog(m: TarazModel, work: Workspace, direction: Chec
                     IconButton(onClick = onClose, enabled = !saving) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, "بازگشت به فهرست چک‌ها")
                     }
-                    SectionTitle("پروندهٔ چک ${direction.label}")
+                    val title = "پروندهٔ چک ${direction.label}"
+                    SectionTitle(if (selected.number.isBlank()) title else "$title · ${selected.number.fa()}")
                 }
                 HorizontalDivider()
                 val current = row
@@ -92,27 +93,7 @@ private fun CheckMovementForm(m: TarazModel, work: Workspace, direction: CheckDi
             optionsError = "اطلاعات لازم برای این گردش از تراز دریافت نشد."
         }
     }
-    Column(modifier.padding(16.dp)) {
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            CheckCard(row, direction)
-            if (row.transitions.isEmpty()) {
-                Notice(if (row.approval in listOf("pending_approval", "rejected")) "ابتدا تأیید چک را در تراز تکمیل کنید."
-                    else "برای وضعیت فعلی، گردش جدیدی در تراز تعریف نشده است.")
-            } else {
-                Picker("وضعیت جدید", target, row.transitions.map { Choice(it, checkStatusLabel(it)) },
-                    { if (!saving) { target = it; message = "" } })
-                if (target.isNotBlank()) {
-                    PersianDateField(date, work, false) { date = it }
-                    if (optionsError.isNotBlank()) Notice(optionsError, error = true)
-                    if (needsBank) Picker("حساب بانکی مقصد", bank, options, { bank = it })
-                    if (needsParty) Picker("شخص تحویل‌گیرنده", party, options, { party = it })
-                    if (needsSettlement) Field("شمارهٔ رسید تسویه", settlement, { settlement = it })
-                    Field("شرح گردش", description, { description = it })
-                }
-            }
-            if (message.isNotBlank()) Notice(message, error = true)
-        }
+    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (stale) Action("بارگیری دوبارهٔ چک", saving, onClick = onReload)
         else if (row.transitions.isNotEmpty()) {
             val incomplete = target.isBlank() || (needsBank && bank.isBlank()) ||
@@ -142,6 +123,26 @@ private fun CheckMovementForm(m: TarazModel, work: Workspace, direction: CheckDi
                     }
                 }
             }
+        }
+        if (message.isNotBlank()) Notice(message, error = true)
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (row.transitions.isEmpty()) {
+                Notice(if (row.approval in listOf("pending_approval", "rejected")) "ابتدا تأیید چک را در تراز تکمیل کنید."
+                    else "برای وضعیت فعلی، گردش جدیدی در تراز تعریف نشده است.")
+            } else {
+                Picker("وضعیت جدید", target, row.transitions.map { Choice(it, checkStatusLabel(it)) },
+                    { if (!saving) { target = it; message = "" } })
+                if (target.isNotBlank()) {
+                    PersianDateField(date, work, false) { date = it }
+                    if (optionsError.isNotBlank()) Notice(optionsError, error = true)
+                    if (needsBank) Picker("حساب بانکی مقصد", bank, options, { bank = it })
+                    if (needsParty) Picker("شخص تحویل‌گیرنده", party, options, { party = it })
+                    if (needsSettlement) Field("شمارهٔ رسید تسویه", settlement, { settlement = it })
+                    Field("شرح گردش", description, { description = it })
+                }
+            }
+            CheckCard(row, direction)
         }
     }
 }
