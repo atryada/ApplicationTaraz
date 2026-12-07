@@ -174,10 +174,21 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         val body = obj("status" to status, "version" to version, "date" to date.gregorian().toString(),
             "description" to description.trim(), "bankAccountId" to bank.ifBlank { null },
             "assignedToId" to party.ifBlank { null }, "settlementReceiptNumber" to settlement.trim().ascii().ifBlank { null })
-        val reply = api.authorized(work.origin, work.user, path, work.store, method = "POST", data = body.toString())
-        val updated = reply.requireSuccess()
-        require(reply.store == work.store && updated.string("id") == row.id && updated.string("status") == status &&
-            updated.optInt("version") == version + 1) { "نتیجهٔ ثبت تأیید نشد. فهرست را دوباره بارگیری کنید." }
+        val reply = try {
+            api.authorized(work.origin, work.user, path, work.store, method = "POST", data = body.toString())
+        } catch (_: IOException) {
+            null
+        }
+        if (reply != null) {
+            val updated = reply.requireSuccess()
+            if (reply.store == work.store && updated.string("id") == row.id && updated.string("status") == status &&
+                updated.optInt("version") == version + 1) return
+        }
+        // A missing response does not imply failure. Verify the stored version without sending a second write.
+        val confirmed = loadChecks(work, direction).any {
+            it.id == row.id && it.status == status && it.version == version + 1
+        }
+        if (!confirmed) throw IOException("نتیجهٔ ثبت تأیید نشد. فهرست را دوباره بارگیری کنید.")
     }
 
     private suspend fun readLegacyCheckCollection(work: Workspace, table: String): List<JSONObject> {

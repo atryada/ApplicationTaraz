@@ -46,6 +46,7 @@ app.disable('x-powered-by');
 app.use(express.json(), cookieParser());
 app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
 let receiptRepliesLost = 0;
+let checkRepliesLost = 0;
 const receiptWires: string[] = [];
 app.get('/fixture-state', (_req, res) => {
   const state = JSON.parse(readFileSync('data.json', 'utf8'));
@@ -60,18 +61,25 @@ app.get('/fixture-state', (_req, res) => {
     stockRows: state.warehouse_stocks?.length || 0,
     accountingDocuments: state.accounting_documents?.length || 0,
     financialDigest: createHash('sha256').update(JSON.stringify(financialTables.map(table => state[table] ?? []))).digest('hex'),
-    receiptRepliesLost, receiptWires,
+    receiptRepliesLost, receiptWires, checkRepliesLost,
   });
 });
 app.use(authMiddleware, guardMobileStore, storeContextMiddleware, offlineMutationReceipt);
 app.use((req, res, next) => {
-  if (req.path !== '/api/receipts' || req.method !== 'POST') return next();
-  receiptWires.push(JSON.stringify(req.body));
+  if (req.method !== 'POST') return next();
+  const isReceipt = req.path === '/api/receipts';
+  const dropFirstCheckReply = process.env.TARAZ_FIXTURE_LEGACY_CHECKS === '1' &&
+    /^\/api\/checks\/(issued|received)\/[^/]+\/status$/.test(req.path);
+  if (!isReceipt && !dropFirstCheckReply) return next();
+  if (isReceipt) receiptWires.push(JSON.stringify(req.body));
   const send = res.json.bind(res);
   res.json = (value: any) => {
-    if (res.statusCode === 201 && receiptRepliesLost === 0) {
+    if (isReceipt && res.statusCode === 201 && receiptRepliesLost === 0) {
       // The route has already committed. Close the connection before sending any bytes.
       receiptRepliesLost++;
+      req.socket.destroy();
+    } else if (dropFirstCheckReply && res.statusCode === 200 && checkRepliesLost === 0) {
+      checkRepliesLost++;
       req.socket.destroy();
     }
     // Let Express finish the response lifecycle so the ERP releases its write guard.
