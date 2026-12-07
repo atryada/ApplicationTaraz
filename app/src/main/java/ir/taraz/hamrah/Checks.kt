@@ -10,10 +10,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
 
 internal enum class CheckDirection(val path: String, val label: String, val partyLabel: String) {
     RECEIVED("received", "دریافتنی", "صادرکننده"),
-    ISSUED("issued", "پرداختنی", "گیرنده")
+    ISSUED("issued", "پرداختنی", "گیرنده");
+
+    val legacyTable get() = "${path}_checks"
+    val pagePermission get() = "${legacyTable}_page"
+}
+
+// Mirrors hasPagePermission in the ERP for the two check list pages.
+internal fun canListLegacyChecks(profile: JSONObject, direction: CheckDirection): Boolean {
+    val page = direction.pagePermission
+    val denied = profile.optJSONArray("deniedTabs")
+    if (!profile.optBoolean("isActive", true) || (0 until (denied?.length() ?: 0)).any { denied?.optString(it) == page }) {
+        return false
+    }
+    val role = profile.string("role")
+    if (role == "admin") return true
+    val allowed = profile.optJSONArray("allowedTabs")
+    if (profile.optBoolean("customPermissionsEnabled") || (allowed?.length() ?: 0) > 0) {
+        return (0 until (allowed?.length() ?: 0)).any { allowed?.optString(it) == page }
+    }
+    return role in setOf("manager", "accountant")
 }
 
 internal data class CheckRow(

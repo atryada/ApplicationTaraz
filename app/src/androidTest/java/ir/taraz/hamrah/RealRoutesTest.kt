@@ -71,8 +71,10 @@ class RealRoutesTest {
         assertEquals("بانک آزمایشی", issued.bank)
         assertEquals("bounced", issued.status)
         val viewer = repo.api.acceptSession(origin, repo.api.login(origin, "fixture-viewer", "fixture", ""))
-        val denied = repo.api.authorized(origin, viewer.user, "/api/v2/mobile/checks/issued", work.store)
-        assertEquals(403, denied.code)
+        val viewerWork = work.copy(user = viewer.user, scope = scopeKey(origin, viewer.user, work.store))
+        assertEquals("received-1", repo.loadChecks(viewerWork, CheckDirection.RECEIVED).single().id)
+        val denied = runCatching { repo.loadChecks(viewerWork, CheckDirection.ISSUED) }.exceptionOrNull()
+        assertEquals(403, (denied as? ApiFailure)?.code)
         val personId = operationId()
         val person = obj("type" to "real", "firstName" to "مینا", "lastName" to "آزمایشی", "role" to "customer",
             "mobile" to "09121234567", "phone" to "02144556677", "email" to "mina@example.test")

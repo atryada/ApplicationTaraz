@@ -19,7 +19,8 @@ if (process.env.TARAZ_FIXTURE !== '1' || existsSync('data.json')) {
 process.env.TARAZ_MOBILE_STORE_MEMBERS = JSON.stringify({ 'integration-user': ['default'], 'fixture-viewer': ['default'] });
 writeFileSync('data.json', JSON.stringify({
   users: [{ id: 'integration-user', username: 'fixture', password: 'fixture', role: 'admin', isActive: true },
-    { id: 'fixture-viewer', username: 'fixture-viewer', password: 'fixture', role: 'viewer', isActive: true }],
+    { id: 'fixture-viewer', username: 'fixture-viewer', password: 'fixture', role: 'viewer', isActive: true,
+      customPermissionsEnabled: true, allowedTabs: ['received_checks_page'] }],
   company_profile: { storeName: 'کسب‌وکار آزمایشی', currency: 'تومان' },
   financial_years: [{ id: 'y', status: 'open', startDate: '2026-01-01', endDate: '2026-12-31' }],
   cashboxes: [{ id: 'cash', name: 'صندوق آزمایشی', balance: 500, accountingCode: '110101' }],
@@ -80,6 +81,12 @@ app.use((req, res, next) => {
 });
 app.use(authRoutes, databaseRoutes, dataRoutes, reportsRoutes);
 app.use('/api/v1/mobile', mobileRouter);
+if (process.env.TARAZ_FIXTURE_LEGACY_CHECKS === '1') {
+  app.get('/api/v2/mobile/checks/:direction', (req, res) => {
+    if (req.params.direction === 'issued') return res.type('html').send('<html><body>تراز</body></html>');
+    return res.status(404).json({ error: 'Not found' });
+  });
+}
 app.use('/api/v2/mobile', mobileV2Router);
 app.use((error: any, _req: any, res: any, _next: any) => res.status(error?.status || 500).json({ error: error.message }));
 app.listen(Number(process.env.TARAZ_FIXTURE_PORT || 18745), '127.0.0.1', () => console.log('Taraz fixture ready'));

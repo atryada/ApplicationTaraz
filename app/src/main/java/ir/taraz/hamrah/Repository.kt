@@ -7,6 +7,7 @@ import androidx.room.withTransaction
 import androidx.work.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -79,15 +80,76 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
 
     suspend fun loadChecks(work: Workspace, direction: CheckDirection): List<CheckRow> {
         val result = api.authorized(work.origin, work.user, "/api/v2/mobile/checks/${direction.path}", work.store)
-        if (result.code == 404) throw ApiFailure(404, "این سرور هنوز فهرست چک همراه را ارائه نمی‌کند.")
-        val payload = result.requireSuccess()
-        verifyScope(payload, work.user, work.store)
-        require(payload.string("direction") == direction.path) { "نوع فهرست چک معتبر نیست." }
-        return payload.getJSONArray("rows").objects().map { row ->
-            CheckRow(row.getString("id"), row.string("number"), row.string("sayadId"), row.string("amount"),
-                row.string("currency").ifBlank { work.currency }, row.string("dueDate"), row.string("status"),
-                row.string("party"), row.string("bank"))
-        }.sortedWith(compareBy<CheckRow> { it.date ?: java.time.LocalDate.MAX }.thenBy { it.number })
+        val rows = if (result.code == 404 || (result.success && result.isHtml)) {
+            loadLegacyChecks(work, direction)
+        } else {
+            val payload = result.requireSuccess()
+            verifyScope(payload, work.user, work.store)
+            require(payload.string("direction") == direction.path) { "نوع فهرست چک معتبر نیست." }
+            payload.getJSONArray("rows").objects().map { row ->
+                CheckRow(row.getString("id"), row.string("number"), row.string("sayadId"), row.string("amount"),
+                    row.string("currency").ifBlank { work.currency }, row.string("dueDate"), row.string("status"),
+                    row.string("party"), row.string("bank"))
+            }
+        }
+        return rows.sortedWith(compareBy<CheckRow> { it.date ?: java.time.LocalDate.MAX }.thenBy { it.number })
+    }
+
+    private suspend fun loadLegacyChecks(work: Workspace, direction: CheckDirection): List<CheckRow> {
+        val profile = api.authorized(work.origin, work.user, "/api/auth/me").requireSuccess().getJSONObject("user")
+        require(profile.string("id") == work.user) { "هویت حساب تراز با فضای کار فعال تطبیق ندارد." }
+        if (!canListLegacyChecks(profile, direction)) throw ApiFailure(403, "مجوز مشاهدهٔ این فهرست چک را ندارید.")
+
+        val checks = readLegacyCheckCollection(work, direction.legacyTable).filter { row ->
+            row.string("id").isNotBlank() && !row.optBoolean("isDeleted") &&
+                row.string("deletedAt").isBlank() && row.string("deleted_at").isBlank() && row.string("status") != "blank" &&
+                (direction == CheckDirection.RECEIVED || row.string("amount").toBigDecimalOrNull()?.signum() == 1)
+        }
+        if (checks.isEmpty()) return emptyList()
+
+        val refs = dao.references(work.scope).first()
+        val names = refs.filter { it.kind == "persons" }.associate { it.id to it.name }
+        val banks = refs.filter { it.kind == "accounts" }.associate { it.id to it.name }
+        val books = if (direction == CheckDirection.ISSUED && checks.any {
+                it.string("checkbookId").ifBlank { it.string("checkbook_id") }.isNotBlank()
+            }) {
+            try {
+                readLegacyCheckCollection(work, "checkbooks").associateBy { it.string("id") }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (_: Exception) {
+                emptyMap()
+            }
+        } else emptyMap()
+        return checks.map { row ->
+            fun value(camelCase: String, snakeCase: String) = row.string(camelCase).ifBlank { row.string(snakeCase) }
+            val received = direction == CheckDirection.RECEIVED
+            val personId = if (received) value("payerId", "payer_id") else value("payeeId", "payee_id")
+            val personName = if (received) row.string("payerName") else row.string("payeeName")
+            val book = books[value("checkbookId", "checkbook_id")]
+            val accountId = value("bankAccountId", "bank_account_id").ifBlank { book?.string("accountId").orEmpty() }
+            val bank = value("bankName", "bank_name").ifBlank { book?.string("bankName").orEmpty() }
+                .ifBlank { banks[accountId].orEmpty() }
+            CheckRow(row.getString("id"), value("checkNumber", "check_number"), value("sayadId", "sayad_id"),
+                row.string("amount"), row.string("currency").ifBlank { work.currency }, value("dueDate", "due_date"),
+                row.string("status"), names[personId].orEmpty().ifBlank { personName }, bank)
+        }
+    }
+
+    private suspend fun readLegacyCheckCollection(work: Workspace, table: String): List<JSONObject> {
+        val rows = mutableListOf<JSONObject>()
+        var page = 1
+        do {
+            val reply = api.authorized(work.origin, work.user, "/api/data/$table?page=$page&pageSize=200", work.store)
+            val payload = reply.requireSuccess()
+            require(reply.store == work.store && payload.optInt("page") == page) { "پاسخ فهرست تراز معتبر نیست." }
+            val items = payload.getJSONArray("items").objects()
+            val more = payload.getBoolean("hasMore")
+            require(!more || items.isNotEmpty()) { "صفحه‌بندی فهرست تراز معتبر نیست." }
+            rows.addAll(items)
+            page++
+        } while (more)
+        return rows.distinctBy { it.string("id") }
     }
 
     suspend fun refreshPersonBalances(work: Workspace): Boolean {

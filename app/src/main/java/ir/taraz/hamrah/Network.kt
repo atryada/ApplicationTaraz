@@ -114,7 +114,8 @@ internal class SessionVault(context: Context) {
     }.getOrNull()
 }
 
-internal data class ApiReply(val code: Int, val json: JSONObject, val ack: String?, val refresh: String?, val store: String? = null) {
+internal data class ApiReply(val code: Int, val json: JSONObject, val ack: String?, val refresh: String?, val store: String? = null,
+    val isHtml: Boolean = false) {
     val success get() = code in 200..299
     fun requireSuccess(): JSONObject {
         if (!success) throw ApiFailure(code, message())
@@ -152,7 +153,9 @@ internal class TarazApi(private val vault: SessionVault) {
             val parsed = runCatching { JSONTokener(response.body?.string().orEmpty()).nextValue() }.getOrNull()
             ApiReply(response.code, parsed as? JSONObject ?: JSONObject(), response.header("X-Offline-Ack"),
                 cookies.firstOrNull { it.name == "refreshToken" && (!it.secure || url.isHttps) }?.value,
-                response.header("x-store-id"))
+                response.header("x-store-id"), response.body?.contentType()?.let {
+                    it.type == "text" && it.subtype == "html"
+                } == true)
         }
     }
 

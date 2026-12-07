@@ -13,6 +13,11 @@ type Row = Record<string, any>;
 
 const sensitiveV1Paths = new Set(['/api/v1/mobile/status', '/api/v1/mobile/auth/my-permissions',
   '/api/v1/mobile/receipts/bootstrap', '/api/receipts', '/api/persons/record', '/api/reports/balances', '/api/data/persons']);
+const legacyCheckPages: Record<string, string> = {
+  '/api/data/received_checks': 'received_checks_page',
+  '/api/data/issued_checks': 'issued_checks_page',
+  '/api/data/checkbooks': 'issued_checks_page',
+};
 
 let membershipSource = '';
 let membership = new Map<string, Set<string>>();
@@ -39,8 +44,9 @@ export async function guardMobileStore(req: Request, res: Response, next: NextFu
   const pathname = req.path.toLowerCase().replace(/\/+$/, '');
   const isMobileV2 = pathname.startsWith('/api/v2/mobile/');
   const isPersonWorkspace = /^\/api\/persons\/[^/]+\/workspace$/.test(pathname);
+  const checkPage = req.method === 'GET' ? legacyCheckPages[pathname] : undefined;
   const isNativeV1 = req.get('x-taraz-client') === 'android' &&
-    (sensitiveV1Paths.has(pathname) || isPersonWorkspace);
+    (sensitiveV1Paths.has(pathname) || isPersonWorkspace || Boolean(checkPage));
   if (!isMobileV2 && !isNativeV1) return next();
   try {
     const user = await workspaceUser(req);
@@ -57,6 +63,9 @@ export async function guardMobileStore(req: Request, res: Response, next: NextFu
     if (isNativeV1 && pathname === '/api/data/persons' &&
         !hasPagePermission(user, 'persons') && !hasPagePermission(user, 'person_profile')) {
       return res.status(403).json({ error: 'مجوز جستجوی مشخصات اشخاص را ندارید.' });
+    }
+    if (isNativeV1 && checkPage && !hasPagePermission(user, checkPage)) {
+      return res.status(403).json({ error: 'مجوز مشاهدهٔ این فهرست چک را ندارید.' });
     }
     return next();
   } catch (error) { next(error); }
@@ -148,7 +157,7 @@ mobileV2Router.get('/checks/:direction', (req, res, next) => guard(req, res, nex
   const peopleById = byId(persons);
   const accountsById = byId(accounts);
   const booksById = byId(books);
-  const rows = checks.filter(check => check.status !== 'blank').map(check => {
+  const rows = checks.filter(check => check.status !== 'blank' && (received || Number(check.amount || 0) > 0)).map(check => {
     const party = peopleById.get(String(received ? (check.payerId ?? check.payer_id) : (check.payeeId ?? check.payee_id)));
     const book = booksById.get(String(check.checkbookId ?? check.checkbook_id));
     const account = accountsById.get(String(check.bankAccountId ?? check.bank_account_id ?? book?.accountId));
