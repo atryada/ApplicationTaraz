@@ -1,5 +1,6 @@
 package ir.taraz.hamrah
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,23 +39,19 @@ internal fun canListLegacyChecks(profile: JSONObject, direction: CheckDirection)
 
 internal data class CheckRow(
     val id: String, val number: String, val sayadId: String, val amount: String, val currency: String,
-    val dueDate: String, val status: String, val party: String, val bank: String
+    val dueDate: String, val status: String, val party: String, val bank: String,
+    val version: Int? = null, val approval: String = "", val partyId: String = "",
+    val transitions: List<String> = emptyList()
 ) {
     val date = accountingDate(dueDate)
     val formattedDate = date?.let(::jalali) ?: dueDate.fa()
-    val statusText get() = when (status) {
-        "received" -> "دریافت‌شده"
-        "issued" -> "صادرشده"
-        "deposited" -> "واگذار به بانک"
-        "cashed", "cleared" -> "وصول‌شده"
-        "bounced" -> "برگشت‌خورده"
-        "bounced_assigned" -> "برگشت پس از واگذاری"
-        "returned" -> "عودت‌داده‌شده"
-        "assigned" -> "واگذارشده"
-        "cancelled", "canceled", "voided" -> "باطل‌شده"
-        "settled_other_way" -> "تسویه از راه دیگر"
-        else -> "وضعیت نامشخص"
-    }
+    val statusText get() = checkStatusLabel(status)
+}
+
+internal fun sortChecksByDueDate(rows: List<CheckRow>, earliestFirst: Boolean): List<CheckRow> {
+    val datedFirst = compareBy<CheckRow> { it.date == null }
+    val order = if (earliestFirst) datedFirst.thenBy { it.date } else datedFirst.thenByDescending { it.date }
+    return rows.sortedWith(order.thenBy { it.number })
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,6 +63,10 @@ internal fun ChecksScreen(m: TarazModel, work: Workspace, modifier: Modifier) {
     var rows by remember(work.scope, direction) { mutableStateOf(emptyList<CheckRow>()) }
     var error by remember(work.scope, direction) { mutableStateOf("") }
     var loading by remember(work.scope, direction) { mutableStateOf(true) }
+    var groupByStatus by rememberSaveable(work.scope) { mutableStateOf(true) }
+    var earliestFirst by rememberSaveable(work.scope) { mutableStateOf(true) }
+    var selected by remember(work.scope, direction) { mutableStateOf<CheckRow?>(null) }
+    var saved by remember(work.scope, direction) { mutableStateOf(false) }
     LaunchedEffect(work.scope, direction, attempt) {
         error = ""
         loading = true
@@ -83,13 +84,16 @@ internal fun ChecksScreen(m: TarazModel, work: Workspace, modifier: Modifier) {
         }
     }
 
-    val matches = remember(rows, query) {
+    val matches = remember(rows, query, earliestFirst) {
         val tokens = query.split(Regex("\\s+")).map(String::searchKey).filter(String::isNotBlank)
-        rows.filter { item ->
+        sortChecksByDueDate(rows.filter { item ->
             val values = listOf(item.number, item.sayadId, item.party, item.bank, item.formattedDate, item.statusText)
                 .map(String::searchKey)
             tokens.all { term -> values.any { term in it } }
-        }
+        }, earliestFirst)
+    }
+    val groups = remember(matches, groupByStatus) {
+        if (groupByStatus) matches.groupBy { it.statusText } else mapOf("" to matches)
     }
     Column(modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -99,6 +103,14 @@ internal fun ChecksScreen(m: TarazModel, work: Workspace, modifier: Modifier) {
             }
         }
         Field("جستجوی شماره، صیاد، شخص یا بانک", query, { query = it })
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            FilterChip(selected = groupByStatus, onClick = { groupByStatus = !groupByStatus },
+                label = { Text("گروه‌بندی وضعیت") })
+            TextButton(onClick = { earliestFirst = !earliestFirst }) {
+                Text(if (earliestFirst) "سررسید: نزدیک‌تر" else "سررسید: دورتر")
+            }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (loading) "در حال دریافت فهرست" else "${matches.size.toString().fa()} چک",
                 Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
@@ -106,14 +118,28 @@ internal fun ChecksScreen(m: TarazModel, work: Workspace, modifier: Modifier) {
         }
         if (error.isNotBlank()) Notice(error, error = true)
         else if (!loading && matches.isEmpty()) Notice(if (query.isBlank()) "چکی در این فهرست نیست." else "چکی با این مشخصات پیدا نشد.")
+        if (saved) Text("تغییر وضعیت در تراز ثبت شد.", color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.bodyMedium)
         LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(matches, key = { it.id }) { row -> CheckCard(row, direction) }
+            groups.forEach { (status, checks) ->
+                if (status.isNotBlank()) item(key = "status:$status") {
+                    SectionTitle("$status · ${checks.size.toString().fa()}")
+                }
+                items(checks, key = { "check:${it.id}" }) { row ->
+                    CheckCard(row, direction, Modifier.clickable { selected = row; saved = false })
+                }
+            }
         }
+    }
+    selected?.let { row ->
+        CheckMovementDialog(m, work, direction, row, onClose = { selected = null },
+            onSaved = { selected = null; saved = true; attempt++ },
+            onReload = { selected = null; attempt++ })
     }
 }
 
 @Composable
-private fun CheckCard(row: CheckRow, direction: CheckDirection) {
+internal fun CheckCard(row: CheckRow, direction: CheckDirection, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val (container, foreground) = when (row.status) {
         "bounced", "bounced_assigned" -> colors.errorContainer to colors.onErrorContainer
@@ -121,7 +147,7 @@ private fun CheckCard(row: CheckRow, direction: CheckDirection) {
         "issued", "received", "deposited" -> colors.tertiaryContainer to colors.onTertiaryContainer
         else -> colors.surfaceContainerHigh to colors.onSurfaceVariant
     }
-    Panel {
+    Panel(modifier) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             SectionTitle(if (row.number.isBlank()) "چک ${direction.label}" else "چک شمارهٔ ${row.number.fa()}")

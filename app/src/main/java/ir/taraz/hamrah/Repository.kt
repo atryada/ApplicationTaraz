@@ -87,9 +87,12 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             verifyScope(payload, work.user, work.store)
             require(payload.string("direction") == direction.path) { "نوع فهرست چک معتبر نیست." }
             payload.getJSONArray("rows").objects().map { row ->
+                val transitions = row.optJSONArray("transitions")
                 CheckRow(row.getString("id"), row.string("number"), row.string("sayadId"), row.string("amount"),
                     row.string("currency").ifBlank { work.currency }, row.string("dueDate"), row.string("status"),
-                    row.string("party"), row.string("bank"))
+                    row.string("party"), row.string("bank"), row.optInt("version").takeIf { it > 0 && transitions != null },
+                    row.string("approval"), row.string("partyId"),
+                    List(transitions?.length() ?: 0) { transitions?.getString(it).orEmpty() })
             }
         }
         return rows.sortedWith(compareBy<CheckRow> { it.date ?: java.time.LocalDate.MAX }.thenBy { it.number })
@@ -130,10 +133,51 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             val accountId = value("bankAccountId", "bank_account_id").ifBlank { book?.string("accountId").orEmpty() }
             val bank = value("bankName", "bank_name").ifBlank { book?.string("bankName").orEmpty() }
                 .ifBlank { banks[accountId].orEmpty() }
+            val status = row.string("status")
+            val approval = value("approvalStatus", "approval_status")
+            val digital = row.optBoolean("isDigital") || book?.optBoolean("isDigital") == true ||
+                listOf(row.string("checkType"), row.string("type"), book?.string("type")).contains("digital")
             CheckRow(row.getString("id"), value("checkNumber", "check_number"), value("sayadId", "sayad_id"),
                 row.string("amount"), row.string("currency").ifBlank { work.currency }, value("dueDate", "due_date"),
-                row.string("status"), names[personId].orEmpty().ifBlank { personName }, bank)
+                status, names[personId].orEmpty().ifBlank { personName }, bank, row.optInt("version", 1),
+                approval, personId, legacyCheckTransitions(direction, status, digital, approval))
         }
+    }
+
+    suspend fun checkForEditing(work: Workspace, direction: CheckDirection, row: CheckRow): CheckRow =
+        if (row.version != null) row else loadLegacyChecks(work, direction).firstOrNull { it.id == row.id }
+            ?: throw ApiFailure(404, "چک در فهرست تراز پیدا نشد.")
+
+    suspend fun checkMovementOptions(work: Workspace, people: Boolean): List<Choice> {
+        val kind = if (people) "persons" else "accounts"
+        val cached = dao.references(work.scope).first().filter { it.kind == kind }
+        if (cached.isNotEmpty()) return cached.map { Choice(it.id, it.name) }
+        return readLegacyCheckCollection(work, kind)
+            .filter { it.string("id").isNotBlank() && it.optBoolean("isActive", true) &&
+                !it.optBoolean("isDeleted") && it.string("deletedAt").isBlank() && it.string("deleted_at").isBlank() }
+            .map { row ->
+                val label = row.string("name").ifBlank { row.string("title") }
+                    .ifBlank { row.string(if (people) "companyName" else "bankName") }
+                Choice(row.getString("id"), label.ifBlank { row.getString("id") })
+            }
+    }
+
+    suspend fun changeCheckStatus(work: Workspace, direction: CheckDirection, row: CheckRow,
+        status: String, date: String, description: String = "", bank: String = "", party: String = "", settlement: String = "") {
+        val version = requireNotNull(row.version)
+        require(status in row.transitions) { "این تغییر وضعیت مجاز نیست." }
+        require(!checkNeedsBank(direction, row.status, status) || bank.isNotBlank()) { "حساب بانکی را انتخاب کنید." }
+        require(status != "assigned" || (party.isNotBlank() && party != row.partyId)) { "شخص تحویل‌گیرنده را انتخاب کنید." }
+        require(status != "settled_other_way" || settlement.isNotBlank()) { "شمارهٔ رسید تسویه را وارد کنید." }
+        val path = (work.origin + "/api/checks/${direction.path}").toHttpUrl().newBuilder()
+            .addPathSegment(row.id).addPathSegment("status").build().encodedPath
+        val body = obj("status" to status, "version" to version, "date" to date.gregorian().toString(),
+            "description" to description.trim(), "bankAccountId" to bank.ifBlank { null },
+            "assignedToId" to party.ifBlank { null }, "settlementReceiptNumber" to settlement.trim().ascii().ifBlank { null })
+        val reply = api.authorized(work.origin, work.user, path, work.store, method = "POST", data = body.toString())
+        val updated = reply.requireSuccess()
+        require(reply.store == work.store && updated.string("id") == row.id && updated.string("status") == status &&
+            updated.optInt("version") == version + 1) { "نتیجهٔ ثبت تأیید نشد. فهرست را دوباره بارگیری کنید." }
     }
 
     private suspend fun readLegacyCheckCollection(work: Workspace, table: String): List<JSONObject> {

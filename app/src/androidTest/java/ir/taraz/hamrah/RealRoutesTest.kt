@@ -13,6 +13,16 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RealRoutesTest {
     @Test
+    fun checkOrderingKeepsMissingDueDatesLastInBothDirections() {
+        fun check(id: String, date: String) = CheckRow(id, id, "", "1000", "تومان", date, "received", "", "")
+        val rows = listOf(check("late", "2026-12-20"), check("unknown", ""), check("early", "2026-12-10"))
+        assertEquals(listOf("early", "late", "unknown"), sortChecksByDueDate(rows, true).map { it.id })
+        assertEquals(listOf("late", "early", "unknown"), sortChecksByDueDate(rows, false).map { it.id })
+        assertTrue("accepted" in legacyCheckTransitions(CheckDirection.ISSUED, "issued", true, ""))
+        assertFalse("accepted" in legacyCheckTransitions(CheckDirection.ISSUED, "issued", false, ""))
+    }
+
+    @Test
     fun githubUpdateChoosesTheNewestStableApkInTheReleaseDirectory() {
         fun file(name: String, path: String = "release/$name", type: String = "file") =
             obj("name" to name, "path" to path, "type" to type, "size" to 7000000,
@@ -140,6 +150,18 @@ class RealRoutesTest {
         repo.db.close()
         repo = Repository(context, name, autoSchedule = false)
         assertEquals("-25000", repo.dao.personBalances(work.scope).first().single { it.id == remotePerson }.data().string("amount"))
+        val registered = repo.api.authorized(origin, session.user, "/api/checks/received/register", work.store,
+            method = "POST", data = obj("operationId" to operationId(), "status" to "received", "checkNumber" to "30049",
+                "payerId" to remotePerson, "bankName" to "بانک نمونه", "amount" to 175000,
+                "receiveDate" to "2026-12-06", "dueDate" to "2026-12-27", "createReceipt" to false).toString()).requireSuccess()
+        val check = repo.loadChecks(work, CheckDirection.RECEIVED).single { it.id == registered.getString("id") }
+        assertTrue("deposited" in check.transitions)
+        repo.changeCheckStatus(work, CheckDirection.RECEIVED, check, "deposited", "۱۴۰۵/۰۹/۱۶", bank = "bank")
+        val changed = repo.loadChecks(work, CheckDirection.RECEIVED).single { it.id == check.id }
+        assertEquals("deposited", changed.status)
+        assertEquals(2, changed.version)
+        val stale = runCatching { repo.changeCheckStatus(work, CheckDirection.RECEIVED, check, "returned", "۱۴۰۵/۰۹/۱۶") }
+        assertEquals(409, (stale.exceptionOrNull() as? ApiFailure)?.code)
         repo.db.close()
         context.deleteDatabase(name)
         Unit

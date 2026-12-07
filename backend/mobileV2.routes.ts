@@ -6,6 +6,7 @@ import { isDeletedPerson, isInactivePerson } from '../db/person-integrity';
 import { workspaceUser } from '../middleware/personOperations';
 import { hasPagePermission } from '../utils/permissionUtils';
 import { getUnitRatioDirection } from '../utils/unitConversion';
+import { getCheckTransitions, isDigitalCheck } from '../utils/checkLifecycle';
 import { active, canonical, digest, draftTables, MobileContractError, operationTable, planDraft, readDraft } from './mobileDraft';
 
 export const mobileV2Router = Router();
@@ -44,9 +45,10 @@ export async function guardMobileStore(req: Request, res: Response, next: NextFu
   const pathname = req.path.toLowerCase().replace(/\/+$/, '');
   const isMobileV2 = pathname.startsWith('/api/v2/mobile/');
   const isPersonWorkspace = /^\/api\/persons\/[^/]+\/workspace$/.test(pathname);
+  const isCheckMovement = req.method === 'POST' && /^\/api\/checks\/(issued|received)\/[^/]+\/status$/.test(pathname);
   const checkPage = req.method === 'GET' ? legacyCheckPages[pathname] : undefined;
   const isNativeV1 = req.get('x-taraz-client') === 'android' &&
-    (sensitiveV1Paths.has(pathname) || isPersonWorkspace || Boolean(checkPage));
+    (sensitiveV1Paths.has(pathname) || isPersonWorkspace || isCheckMovement || Boolean(checkPage));
   if (!isMobileV2 && !isNativeV1) return next();
   try {
     const user = await workspaceUser(req);
@@ -161,6 +163,7 @@ mobileV2Router.get('/checks/:direction', (req, res, next) => guard(req, res, nex
     const party = peopleById.get(String(received ? (check.payerId ?? check.payer_id) : (check.payeeId ?? check.payee_id)));
     const book = booksById.get(String(check.checkbookId ?? check.checkbook_id));
     const account = accountsById.get(String(check.bankAccountId ?? check.bank_account_id ?? book?.accountId));
+    const approval = String(check.approvalStatus ?? check.approval_status ?? '');
     return {
       id: String(check.id), number: String(check.checkNumber ?? check.check_number ?? ''),
       sayadId: String(check.sayadId ?? check.sayad_id ?? ''),
@@ -169,6 +172,10 @@ mobileV2Router.get('/checks/:direction', (req, res, next) => guard(req, res, nex
       status: String(check.status ?? ''),
       party: String(party?.name || party?.companyName || (received ? check.payerName : check.payeeName) || ''),
       bank: String(check.bankName || book?.bankName || account?.bankName || ''),
+      version: Number(check.version ?? 1), approval,
+      partyId: String(party?.id ?? ''),
+      transitions: ['pending_approval', 'rejected'].includes(approval) ? [] :
+        getCheckTransitions(direction, String(check.status ?? ''), isDigitalCheck(check, book)),
     };
   });
   return res.json({ userId: String(user.id), storeId: storeContext.getStore() ?? 'default', direction, rows });
