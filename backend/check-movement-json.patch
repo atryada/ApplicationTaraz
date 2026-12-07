@@ -1,0 +1,12 @@
+diff --git a/src/db/check-movement.ts b/src/db/check-movement.ts
+--- a/src/db/check-movement.ts
++++ b/src/db/check-movement.ts
+@@ -23,7 +23,7 @@ const validDay = (day: string) => /^\d{4}-\d\d-\d\d$/.test(day) && Number.isFini
+   new Date(day).toISOString().slice(0, 10) === day;
+ 
+ function checkRows(data: Record<string, Row[]>) {
+-  return Object.fromEntries(Object.entries(data).map(([table, rows]) => [table, rows.map(row => {
++  return Object.fromEntries(Object.entries(data).filter(([, rows]) => Array.isArray(rows)).map(([table, rows]) => [table, rows.map(row => {
+     const normalized: Row = {};
+     for (const [key, value] of Object.entries(row)) {
+       const field = key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
