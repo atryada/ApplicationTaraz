@@ -117,6 +117,7 @@ internal fun PersonSmsDialog(m: TarazModel, work: Workspace, person: Reference, 
                     { mode = it }, searchable = false)
                 OutlinedTextField(body, { if (mode == "balance") balanceMessage = it else noticeMessage = it },
                     Modifier.fillMaxWidth(), label = { Text("متن پیامک") }, minLines = 3, maxLines = 5)
+                ConfirmationWarning("شماره و متن را بررسی کنید. پس از تأیید، پیش‌نویس باز می‌شود و ارسال نهایی در برنامهٔ پیامک گوشی انجام می‌شود.")
                 if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error)
             }
         },
@@ -129,7 +130,7 @@ internal fun PersonSmsDialog(m: TarazModel, work: Workspace, person: Reference, 
                 } catch (_: ActivityNotFoundException) {
                     message = "برنامهٔ پیامک روی این دستگاه در دسترس نیست."
                 }
-            }, enabled = recipient.isNotBlank() && body.isNotBlank()) { Text("باز کردن برنامهٔ پیامک") }
+            }, enabled = recipient.isNotBlank() && body.isNotBlank()) { Text("تأیید و باز کردن پیامک") }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("بستن") } }
     )

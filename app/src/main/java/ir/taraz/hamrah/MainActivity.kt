@@ -78,6 +78,7 @@ private fun TarazScreen(m: TarazModel) {
 
 @Composable
 private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs: List<Document>, queue: List<Outbox>) {
+    var pendingStore by remember(m.screen, work?.scope) { mutableStateOf<OperationConfirmation?>(null) }
     val context = LocalContext.current
     val versionName = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
     fun back() {
@@ -137,7 +138,16 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                         "login" -> Login(m)
                         "stores" -> {
                             Status(m.status)
-                            m.stores.forEach { store -> Action(store.label, m.busy) { m.selectStore(store) } }
+                            m.stores.forEach { store ->
+                                Action(store.label, m.busy) {
+                                    if (work == null) m.selectStore(store)
+                                    else pendingStore = OperationConfirmation("تأیید فعال‌سازی کسب‌وکار",
+                                        "برنامه اطلاعات مقصد را بارگیری می‌کند و فضای کار فعال را تغییر می‌دهد.",
+                                        "تأیید فعال‌سازی", listOf("کسب‌وکار" to store.label, "سرور" to m.loginOrigin)) {
+                                        m.selectStore(store)
+                                    }
+                                }
+                            }
                         }
                         "queue" -> if (work != null) Queue(m, work, docs, queue)
                         "invoices" -> if (work != null) Invoices(m, work, docs, queue)
@@ -148,6 +158,7 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
             }
         }
     }
+    OperationConfirmationDialog(pendingStore, { pendingStore = null }, enabled = !m.busy)
 }
 
 @Composable
@@ -274,6 +285,7 @@ internal fun timestamp(value: Long): String {
 
 @Composable
 private fun ConnectionDetails(m: TarazModel, work: Workspace) {
+    var pending by remember { mutableStateOf<OperationConfirmation?>(null) }
     Panel {
         SectionTitle(work.name)
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -289,20 +301,27 @@ private fun ConnectionDetails(m: TarazModel, work: Workspace) {
         Text(timestamp(work.lastSync), style = MaterialTheme.typography.bodyMedium)
     }
     Action("آزمایش اتصال", m.busy, secondary = true) { m.test(work, false) }
-    Action("بارگیری دوباره", m.busy, secondary = true) { m.refresh(work) }
+    Action("بارگیری دوباره", m.busy, secondary = true) { pending = reloadConfirmation(m, work) }
     Action("تغییر کسب‌وکار", m.busy, secondary = true) { m.switchStore(work) }
     Action("تغییر سرور یا حساب", m.busy, secondary = true) {
         m.address = work.origin
         m.allowHttp = work.origin.startsWith("http://")
         m.go("connect")
     }
+    OperationConfirmationDialog(pending, { pending = null }, enabled = !m.busy)
 }
+
+private fun reloadConfirmation(m: TarazModel, work: Workspace) = OperationConfirmation(
+    "تأیید بارگیری دوباره", "اطلاعات مرجع و مجوزهای این کسب‌وکار از تراز دوباره بارگیری می‌شوند.",
+    "تأیید بارگیری", listOf("کسب‌وکار" to work.name, "سرور" to work.origin)
+) { m.refresh(work) }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Queue(m: TarazModel, work: Workspace, docs: List<Document>, queue: List<Outbox>) {
     var duplicate by remember { mutableStateOf<Outbox?>(null) }
     var conflict by remember { mutableStateOf<Outbox?>(null) }
+    var pending by remember { mutableStateOf<OperationConfirmation?>(null) }
     var connectionTab by rememberSaveable(work.scope) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -317,7 +336,11 @@ private fun Queue(m: TarazModel, work: Workspace, docs: List<Document>, queue: L
     }
     SectionTitle("عملیات ذخیره‌شده · ${queue.size.toString().fa()}")
     if (queue.isEmpty()) Notice("صف ارسال خالی است.")
-    if (queue.any { it.state == "QUEUED" }) Action("ارسال موارد آماده", m.busy) { m.repo.schedule(work.scope) }
+    if (queue.any { it.state == "QUEUED" }) Action("ارسال موارد آماده", m.busy) {
+        pending = OperationConfirmation("تأیید ارسال صف",
+            "عملیات تأییدشدهٔ آماده برای ثبت در تراز ارسال می‌شوند.",
+            "تأیید ارسال", listOf("کسب‌وکار" to work.name)) { m.repo.schedule(work.scope) }
+    }
     val docsById = remember(docs) { docs.associateBy { it.id } }
     val latestByLocalId = remember(queue) { queue.asReversed().associateBy { it.localId } }
     queue.forEach { task ->
@@ -326,6 +349,12 @@ private fun Queue(m: TarazModel, work: Workspace, docs: List<Document>, queue: L
         val waiting = parent != null && parent.remoteId == null
         val parentReview = waiting && latestByLocalId[parent?.id]?.state == "REVIEW"
         val state = if (parentReview) "REVIEW" else task.state
+        fun confirmRetry() {
+            pending = OperationConfirmation("ارسال مجدد عملیات",
+                "همین عملیات با شناسهٔ قبلی دوباره برای تراز فرستاده می‌شود.",
+                "تأیید تلاش دوباره", listOf("نوع عملیات" to documentLabel(task),
+                    "شناسهٔ عملیات" to task.id.take(8).fa(), "کسب‌وکار" to work.name)) { m.retry(work, task) }
+        }
         Panel {
             SectionTitle(documentLabel(task) + " · " + (doc?.number ?: task.localId.take(8)).fa())
             Text(timestamp(task.created), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
@@ -345,15 +374,15 @@ private fun Queue(m: TarazModel, work: Workspace, docs: List<Document>, queue: L
                 task.supersedes?.let { Text("اصلاح عملیات ${it.take(8).fa()}") }
                 when (task.problem) {
                     "AUTH" -> TextButton({ m.beginReauth(work) }, enabled = !m.busy) { Text("ورود دوباره با همین حساب") }
-                    "PERMISSION" -> TextButton({ m.refresh(work) }, enabled = !m.busy) { Text("بررسی دوبارهٔ مجوزها") }
+                    "PERMISSION" -> TextButton({ pending = reloadConfirmation(m, work) }, enabled = !m.busy) { Text("بررسی دوبارهٔ مجوزها") }
                     DUPLICATE -> TextButton({ duplicate = task }, enabled = !m.busy) { Text("بررسی موارد مشابه") }
                     "CONFLICT" -> TextButton({ conflict = task }) { Text("مشاهدهٔ تعارض") }
                     "VALIDATION" -> if (task.kind == "receipt" && doc != null && task.state == "REVIEW") {
                         TextButton({ m.correctReceipt(doc, task) }, enabled = !m.busy) { Text("اصلاح رسید") }
                     }
-                    "BACKEND", "UNKNOWN" -> TextButton({ m.retry(work, task) }, enabled = !m.busy) { Text("بررسی دوبارهٔ همین عملیات") }
+                    "BACKEND", "UNKNOWN" -> TextButton(::confirmRetry, enabled = !m.busy) { Text("بررسی دوبارهٔ همین عملیات") }
                     "" -> if (task.state == "QUEUED" && !waiting) {
-                        TextButton({ m.retry(work, task) }, enabled = !m.busy) { Text("تلاش دوباره") }
+                        TextButton(::confirmRetry, enabled = !m.busy) { Text("تلاش دوباره") }
                     }
                 }
             }
@@ -367,14 +396,24 @@ private fun Queue(m: TarazModel, work: Workspace, docs: List<Document>, queue: L
                     val person = match.getJSONObject("person")
                     Text(person.string("name"), fontWeight = FontWeight.Bold)
                     Text(match.optJSONArray("reasons").objects().joinToString("، ") { it.string("title") })
-                    TextButton({ duplicate = null; m.useDuplicate(work, task, person.getString("id")) }) {
+                    TextButton({
+                        duplicate = null
+                        pending = OperationConfirmation("تأیید انتخاب پروندهٔ موجود",
+                            "عملیات وابسته در صف به پروندهٔ انتخاب‌شده وصل می‌شوند.",
+                            "تأیید اتصال پرونده", listOf("شخص" to person.string("name"),
+                                "کسب‌وکار" to work.name)) { m.useDuplicate(work, task, person.getString("id")) }
+                    }) {
                         Text("انتخاب همین شخص")
                     }
                 }
             }
         }, confirmButton = {
-            TextButton({ duplicate = null; m.useDuplicate(work, task, null) },
-                enabled = !detail?.string("token").isNullOrBlank()) { Text("تأیید ایجاد شخص تازه") }
+            TextButton({
+                duplicate = null
+                pending = OperationConfirmation("تأیید ثبت پروندهٔ تازه",
+                    "تراز پروندهٔ مشابه پیدا کرده است. با تأیید شما، درخواست ایجاد پروندهٔ جداگانه ارسال می‌شود.",
+                    "تأیید ایجاد شخص تازه", listOf("کسب‌وکار" to work.name)) { m.useDuplicate(work, task, null) }
+            }, enabled = !detail?.string("token").isNullOrBlank()) { Text("ایجاد پروندهٔ تازه") }
         }, dismissButton = { TextButton({ duplicate = null }) { Text("بعداً") } })
     }
     conflict?.let { task ->
@@ -396,6 +435,7 @@ private fun Queue(m: TarazModel, work: Workspace, docs: List<Document>, queue: L
             }
         }, confirmButton = { TextButton({ conflict = null }) { Text("بستن") } })
     }
+    OperationConfirmationDialog(pending, { pending = null }, enabled = !m.busy)
 }
 
 @Composable

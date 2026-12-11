@@ -77,6 +77,7 @@ private fun CheckMovementForm(m: TarazModel, work: Workspace, direction: CheckDi
     var saving by remember { mutableStateOf(false) }
     var stale by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf<OperationConfirmation?>(null) }
     val needsBank = checkNeedsBank(direction, row.status, target)
     val needsParty = target == "assigned"
     val needsSettlement = target == "settled_other_way"
@@ -99,27 +100,41 @@ private fun CheckMovementForm(m: TarazModel, work: Workspace, direction: CheckDi
             val incomplete = target.isBlank() || (needsBank && bank.isBlank()) ||
                 (needsParty && party.isBlank()) || (needsSettlement && settlement.isBlank())
             Action(if (saving) "در حال ثبت گردش" else "ثبت تغییر وضعیت", saving || incomplete) {
-                saving = true
-                onSaving(true)
-                message = ""
-                scope.launch {
-                    try {
-                        m.repo.changeCheckStatus(work, direction, row, target, date, description,
-                            bank.takeIf { needsBank }.orEmpty(), party.takeIf { needsParty }.orEmpty(),
-                            settlement.takeIf { needsSettlement }.orEmpty())
-                        onSaved()
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: ApiFailure) {
-                        stale = error.code == 409
-                        message = error.message ?: "ثبت تغییر وضعیت انجام نشد."
-                    } catch (error: Exception) {
-                        message = if (error is IllegalArgumentException) error.message ?: "اطلاعات گردش معتبر نیست."
-                        else "تأیید ثبت نرسید. پیش از تغییر دوباره، وضعیت چک را بررسی کنید."
-                        if (error !is IllegalArgumentException) stale = true
-                    } finally {
-                        saving = false
-                        onSaving(false)
+                val destination = target
+                val executionDate = date
+                val explanation = description
+                val bankId = bank.takeIf { needsBank }.orEmpty()
+                val partyId = party.takeIf { needsParty }.orEmpty()
+                val settlementNumber = settlement.takeIf { needsSettlement }.orEmpty()
+                pending = OperationConfirmation("تأیید گردش چک",
+                    "با تأیید شما، تراز گردش چک را ثبت می‌کند. این اقدام می‌تواند اسناد حسابداری مرتبط را تغییر دهد.",
+                    "تأیید ثبت گردش", listOf("وضعیت فعلی" to row.statusText, "وضعیت جدید" to checkStatusLabel(destination),
+                        "شمارهٔ چک" to row.number.fa(), "نوع چک" to direction.label,
+                        "طرف‌حساب" to row.party, "مبلغ" to "${row.amount.money()} ${row.currency}",
+                        "تاریخ اقدام" to executionDate, "حساب بانکی" to options.firstOrNull { it.id == bankId }?.label.orEmpty(),
+                        "تحویل‌گیرنده" to options.firstOrNull { it.id == partyId }?.label.orEmpty(),
+                        "شمارهٔ رسید تسویه" to settlementNumber.fa(), "شرح" to explanation)) {
+                    saving = true
+                    onSaving(true)
+                    message = ""
+                    scope.launch {
+                        try {
+                            m.repo.changeCheckStatus(work, direction, row, destination, executionDate, explanation,
+                                bankId, partyId, settlementNumber)
+                            onSaved()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: ApiFailure) {
+                            stale = error.code == 409
+                            message = error.message ?: "ثبت تغییر وضعیت انجام نشد."
+                        } catch (error: Exception) {
+                            message = if (error is IllegalArgumentException) error.message ?: "اطلاعات گردش معتبر نیست."
+                            else "تأیید ثبت نرسید. پیش از تغییر دوباره، وضعیت چک را بررسی کنید."
+                            if (error !is IllegalArgumentException) stale = true
+                        } finally {
+                            saving = false
+                            onSaving(false)
+                        }
                     }
                 }
             }
@@ -145,5 +160,6 @@ private fun CheckMovementForm(m: TarazModel, work: Workspace, direction: CheckDi
             CheckCard(row, direction)
         }
     }
+    OperationConfirmationDialog(pending, { pending = null }, enabled = !saving)
 }
 

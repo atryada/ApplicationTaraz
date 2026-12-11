@@ -16,7 +16,7 @@ import org.json.JSONObject
 internal fun EditorView(
     m: TarazModel, work: Workspace, editor: Editor, refs: List<Reference>, docs: List<Document>, modifier: Modifier
 ) {
-    var pending by remember { mutableStateOf<JSONObject?>(null) }
+    var pending by remember { mutableStateOf<OperationConfirmation?>(null) }
     var validation by remember { mutableStateOf("") }
     val form = editor.fields
     val current = docs.firstOrNull { it.id == editor.id }
@@ -114,27 +114,50 @@ internal fun EditorView(
                 }, m.busy) {
                     focus.clearFocus()
                     val result = runCatching { validateAndSerialize(work, editor.id, editor.kind, form, refs) }
-                    result.onSuccess { if (editor.kind == "receipt") pending = it else m.save(work, editor, it) }
+                    result.onSuccess { body ->
+                        pending = editorConfirmation(work, editor, body, refs) { m.save(work, editor, body) }
+                    }
                         .onFailure { validation = it.message ?: "فرم معتبر نیست." }
                 }
             }
         }
     }
-    pending?.let { body ->
-        AlertDialog(onDismissRequest = { pending = null }, title = { Text("خلاصهٔ رسید") }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (body.string("type") == "receive") "دریافت" else "پرداخت")
-                Text("طرف‌حساب  ${options("persons").firstOrNull { it.id == body.string("personId") }?.label.orEmpty()}")
-                val sources = options(if (body.string("paymentChannel") == "cashbox") "cashboxes" else "accounts")
-                Text("منبع وجه  ${sources.firstOrNull { it.id == body.string("resourceId") }?.label.orEmpty()}")
-                Text("تاریخ  ${form.string("date")}")
-                val amount = body.string("amount")
-                Text("${amount.money()} ${work.currency}", style = MaterialTheme.typography.titleLarge)
-                rialEquivalent(amount, work.currency)?.let { Text("معادل $it") }
-            }
-        }, confirmButton = {
-            Button({ pending = null; m.save(work, editor, body) }, enabled = !m.busy) { Text("ذخیره روی گوشی") }
-        }, dismissButton = { TextButton({ pending = null }) { Text("ویرایش") } })
+    OperationConfirmationDialog(pending, { pending = null }, enabled = !m.busy)
+}
+
+private fun editorConfirmation(work: Workspace, editor: Editor, body: JSONObject, refs: List<Reference>,
+    onConfirm: () -> Unit): OperationConfirmation {
+    fun label(kind: String, id: String) = refs.firstOrNull { it.kind == kind && it.id == id }?.name ?: id
+    val business = "کسب‌وکار" to work.name
+    val party = "طرف‌حساب" to label("persons", body.string("personId"))
+    val date = "تاریخ" to editor.fields.string("date")
+    return when (editor.kind) {
+        "receipt" -> {
+            val direction = if (body.string("type") == "receive") "دریافت" else "پرداخت"
+            val source = if (body.string("paymentChannel") == "cashbox") "cashboxes" else "accounts"
+            val amount = body.string("amount")
+            OperationConfirmation("تأیید رسید $direction",
+                "با تأیید شما، رسید در صف ثبت قرار می‌گیرد و با اتصال به تراز ارسال می‌شود. ثبت در تراز می‌تواند ماندهٔ حساب‌ها را تغییر دهد.",
+                "تأیید ثبت $direction", listOf("مبلغ" to "${amount.money()} ${work.currency}", party,
+                    "حساب یا صندوق" to label(source, body.string("resourceId")),
+                    date, business, "معادل ریالی" to rialEquivalent(amount, work.currency).orEmpty(),
+                    "شمارهٔ پیگیری" to body.string("trackingNumber"), "شرح" to body.string("description")), onConfirm)
+        }
+        "person" -> OperationConfirmation("بازبینی پروندهٔ شخص",
+            "با تأیید شما، پروندهٔ شخص در صف ثبت قرار می‌گیرد و با اتصال به تراز ارسال می‌شود. نام، نقش و اطلاعات تماس را بررسی کنید.",
+            "تأیید ثبت شخص", listOf(business, "نام" to body.string("name"),
+                "نوع شخص" to if (body.string("personType") == "legal") "حقوقی" else "حقیقی",
+                "نقش" to (personRoleChoices(refs).firstOrNull { it.id == body.string("role") }?.label ?: body.string("role")),
+                "گروه" to label("person_groups", body.string("groupId")), "همراه" to body.string("mobile").fa(),
+                "تلفن" to body.string("phone").fa(), "ایمیل" to body.string("email")), onConfirm)
+        else -> {
+            val type = if (body.string("type") == "sale") "فروش" else "خرید"
+            OperationConfirmation("تأیید پیش‌نویس فاکتور $type",
+                "با تأیید شما، این نسخهٔ پیش‌نویس در صف ارسال به تراز قرار می‌گیرد.",
+                "تأیید ارسال پیش‌نویس", listOf(business, party, date,
+                    "انبار" to label("warehouses", body.string("warehouseId")),
+                    "تعداد ردیف کالا" to (body.optJSONArray("items")?.length() ?: 0).toString().fa()), onConfirm)
+        }
     }
 }
 
@@ -142,6 +165,7 @@ private fun JSONObject.removeKey(key: String) = apply { remove(key) }
 
 @Composable
 private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: String, update: (JSONObject) -> Unit) {
+    var pendingRemoval by remember { mutableStateOf<OperationConfirmation?>(null) }
     val items = form.optJSONArray("items").objects()
     val products = refs.filter { it.kind == "products" }
     val choices = products.map {
@@ -175,12 +199,19 @@ private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: Stri
             Field("تخفیف (درصد)", line.string("discountPercent"), { set("discountPercent", it) },
                 KeyboardType.Decimal, ltr = true)
             Field("مالیات (درصد)", line.string("taxPercent"), { set("taxPercent", it) }, KeyboardType.Decimal, ltr = true)
-            TextButton({ replace(items.filterIndexed { position, _ -> position != index }) },
+            TextButton({
+                pendingRemoval = OperationConfirmation("تأیید حذف قلم",
+                    "این ردیف از پیش‌نویس محلی فاکتور حذف می‌شود.", "حذف قلم",
+                    listOf("کالا" to choices.firstOrNull { it.id == line.string("productId") }?.label.orEmpty())) {
+                    replace(items.filterIndexed { position, _ -> position != index })
+                }
+            },
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("حذف قلم") }
         }
     }
     key(items.size) {
         Picker("افزودن کالا با نام، کد یا بارکد", "", choices, { replace(items + pick(it)) })
     }
+    OperationConfirmationDialog(pendingRemoval, { pendingRemoval = null })
 }
 
