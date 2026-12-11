@@ -92,6 +92,14 @@ class RealRoutesTest {
         assertTrue(stores.getJSONArray("databases").objects().any { it.string("id") == "default" })
         val work = repo.prepare(origin, session.user, "default", "کسب‌وکار آزمایشی") {}
         repo.activate(work.scope)
+        if (work.snapshotVersion == LEGACY_SALE) {
+            val seller = repo.api.acceptSession(origin, repo.api.login(origin, "fixture-seller", "fixture", ""))
+            val saleOnly = repo.prepare(origin, seller.user, work.store, work.name) {}
+            assertTrue(saleOnly.permits("canCreateSaleInvoice"))
+            assertFalse(saleOnly.permits("canCreateReceiveReceipt"))
+            assertEquals("تومان", saleOnly.currency)
+            assertTrue(repo.dao.references(saleOnly.scope).first().any { it.kind == "products" && it.id == "k1" })
+        }
         val receivedRows = repo.loadChecks(work, CheckDirection.RECEIVED)
         val received = receivedRows.single { CheckStatusTab.forStatus(it.status) == CheckStatusTab.ACTIVE }
         assertEquals("received-passed", receivedRows.single { CheckStatusTab.forStatus(it.status) == CheckStatusTab.PASSED }.id)
@@ -159,7 +167,7 @@ class RealRoutesTest {
         repo.sendNext(work.scope)
         val afterDraft = repo.api.raw(origin, "/fixture-state").requireSuccess()
         assertEquals(beforeDraft.optInt("accountingDocuments"), afterDraft.optInt("accountingDocuments"))
-        assertEquals(beforeDraft.optInt("stockRows"), afterDraft.optInt("stockRows"))
+        assertEquals(beforeDraft.getInt("nonzeroStockRows"), afterDraft.getInt("nonzeroStockRows"))
         assertEquals(beforeDraft.getString("financialDigest"), afterDraft.getString("financialDigest"))
         repo.retry(work.scope, receiptOperation)
         repo.sendNext(work.scope)

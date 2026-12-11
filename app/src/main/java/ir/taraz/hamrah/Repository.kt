@@ -25,6 +25,10 @@ class TarazApp : Application() {
 }
 
 internal const val DRAFTS = "/api/v2/mobile/invoice-drafts"
+internal const val LEGACY_DRAFTS = "/api/data/sales_invoices/append"
+internal const val LEGACY_PRODUCTS = "/api/data/products/append"
+internal const val LEGACY_SALE = "legacy-sale"
+internal const val OLD_MOBILE_NOTICE = "مراجع تکمیلی روی این سرور نصب نشده‌اند."
 internal const val DUPLICATE = "PERSON_DUPLICATES_REQUIRE_CONFIRMATION"
 
 internal class Repository(val context: Context, databaseName: String = "taraz.db", private val autoSchedule: Boolean = true) {
@@ -45,23 +49,27 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
     suspend fun refreshSaleCatalog(work: Workspace): Unit = catalogLock.withLock {
         if (!work.permits("canCreateSaleInvoice")) return@withLock
         val products = mutableListOf<Reference>()
-        val cursors = mutableSetOf<String>()
-        var cursor = ""
-        var version = ""
-        do {
-            require(cursors.add(cursor) && cursors.size <= 10_000) { "صفحه‌بندی فهرست کالا معتبر نیست." }
-            val url = (work.origin + "/api/v2/mobile/reference-data").toHttpUrl().newBuilder()
-                .addQueryParameter("kind", "products").addQueryParameter("limit", "200")
-                .apply { if (cursor.isNotBlank()) addQueryParameter("cursor", cursor) }.build()
-            val page = api.authorized(work.origin, work.user, url.encodedPath + "?" + url.encodedQuery, work.store)
-                .requireSuccess()
-            verifyScope(page, work.user, work.store)
-            val nextVersion = page.getString("snapshotVersion")
-            require(nextVersion.isNotBlank() && (version.isEmpty() || version == nextVersion)) { "فهرست کالا تغییر کرده است." }
-            version = nextVersion
-            products += references(work.scope, "products", page.getJSONArray("items"))
-            cursor = page.string("nextCursor")
-        } while (cursor.isNotEmpty())
+        if (work.snapshotVersion == LEGACY_SALE) {
+            products += legacyProducts(work.origin, work.user, work.store, work.scope)
+        } else {
+            val cursors = mutableSetOf<String>()
+            var cursor = ""
+            var version = ""
+            do {
+                require(cursors.add(cursor) && cursors.size <= 10_000) { "صفحه‌بندی فهرست کالا معتبر نیست." }
+                val url = (work.origin + "/api/v2/mobile/reference-data").toHttpUrl().newBuilder()
+                    .addQueryParameter("kind", "products").addQueryParameter("limit", "200")
+                    .apply { if (cursor.isNotBlank()) addQueryParameter("cursor", cursor) }.build()
+                val page = api.authorized(work.origin, work.user, url.encodedPath + "?" + url.encodedQuery, work.store)
+                    .requireSuccess()
+                verifyScope(page, work.user, work.store)
+                val nextVersion = page.getString("snapshotVersion")
+                require(nextVersion.isNotBlank() && (version.isEmpty() || version == nextVersion)) { "فهرست کالا تغییر کرده است." }
+                version = nextVersion
+                products += references(work.scope, "products", page.getJSONArray("items"))
+                cursor = page.string("nextCursor")
+            } while (cursor.isNotEmpty())
+        }
         db.withTransaction {
             if (dao.workspace(work.scope)?.downloaded == work.downloaded) {
                 dao.clearProductReferences(work.scope)
@@ -73,12 +81,29 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
 
     suspend fun createSaleProduct(work: Workspace, data: JSONObject): Reference = catalogLock.withLock {
         require(work.permits("canCreateSaleInvoice") && work.permits("canManageProducts")) { "مجوز ثبت کالا در دسترس نیست." }
-        val reply = api.authorized(work.origin, work.user, "/api/v2/mobile/products", work.store,
-            method = "POST", data = data.toString())
+        val legacy = work.snapshotVersion == LEGACY_SALE
+        val path = if (legacy) LEGACY_PRODUCTS else "/api/v2/mobile/products"
+        val body = if (legacy) JSONObject(data.toString()).put("type", "product").put("stock", 0)
+            .put("initialStock", 0).put("isActive", true).put("price", data.get("salePrice")) else data
+        val operation = if (legacy) data.getString("id").removePrefix("p-mobile-") else null
+        if (legacy) {
+            val access = api.authorized(work.origin, work.user, "/api/v1/mobile/auth/my-permissions", work.store)
+                .requireSuccess().getJSONObject("permissions")
+            require(access.optBoolean("canManageProducts") && access.optBoolean("canCreateSaleInvoice")) {
+                "مجوز ثبت کالا در دسترس نیست."
+            }
+        }
+        val reply = api.authorized(work.origin, work.user, path, work.store,
+            method = "POST", data = body.toString(), operation = operation)
         if (reply.code == 404 || reply.isHtml) throw ApiFailure(404, "مسیر ثبت کالای همراه روی سرور نصب نشده است.")
         val payload = reply.requireSuccess()
-        verifyScope(payload, work.user, work.store)
-        val product = payload.getJSONObject("product")
+        val product = if (legacy) {
+            require(reply.store == work.store && reply.ack == operation) { "ثبت کالا از تراز تأیید نشد." }
+            legacyProduct(payload.getJSONObject("data"))
+        } else {
+            verifyScope(payload, work.user, work.store)
+            payload.getJSONObject("product")
+        }
         require(product.getString("id") == data.getString("id") && product.getString("name").isNotBlank() &&
             product.units().isNotEmpty()) { "تأیید ثبت کالا از تراز معتبر نبود." }
         val reference = Reference(work.scope, "products", product.getString("id"), product.getString("name"), product.toString())
@@ -257,13 +282,16 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         if (!confirmed) throw IOException("نتیجهٔ ثبت تأیید نشد. فهرست را دوباره بارگیری کنید.")
     }
 
-    private suspend fun readLegacyCheckCollection(work: Workspace, table: String): List<JSONObject> {
+    private suspend fun readLegacyCheckCollection(work: Workspace, table: String): List<JSONObject> =
+        legacyCollection(work.origin, work.user, work.store, table)
+
+    private suspend fun legacyCollection(origin: String, user: String, store: String, table: String): List<JSONObject> {
         val rows = mutableListOf<JSONObject>()
         var page = 1
         do {
-            val reply = api.authorized(work.origin, work.user, "/api/data/$table?page=$page&pageSize=200", work.store)
+            val reply = api.authorized(origin, user, "/api/data/$table?page=$page&pageSize=200", store)
             val payload = reply.requireSuccess()
-            require(reply.store == work.store && payload.optInt("page") == page) { "پاسخ فهرست تراز معتبر نیست." }
+            require(reply.store == store && payload.optInt("page") == page) { "پاسخ فهرست تراز معتبر نیست." }
             val items = payload.getJSONArray("items").objects()
             val more = payload.getBoolean("hasMore")
             require(!more || items.isNotEmpty()) { "صفحه‌بندی فهرست تراز معتبر نیست." }
@@ -272,6 +300,12 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         } while (more)
         return rows.distinctBy { it.string("id") }
     }
+
+    private suspend fun legacyProducts(origin: String, user: String, store: String, scope: String): List<Reference> =
+        legacyCollection(origin, user, store, "products")
+            .filter { it.isLegacyActive() && it.string("unit").isNotBlank() }
+            .map(::legacyProduct)
+            .map { Reference(scope, "products", it.getString("id"), it.getString("name"), it.toString()) }
 
     suspend fun refreshPersonBalances(work: Workspace): Boolean {
         if (!work.permits("canViewDebtorsReport")) return false
@@ -351,9 +385,45 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
                     if (cursor.isNotBlank()) query.addQueryParameter("cursor", cursor)
                     val url = query.build()
                     val response = api.authorized(origin, user, url.encodedPath + "?" + url.encodedQuery, store)
-                    if (pages == 1 && response.code in listOf(404, 501) && bootstrap != null && old?.snapshotVersion.isNullOrEmpty()) {
-                        notice = "مراجع تکمیلی روی این سرور نصب نشده‌اند. ثبت دریافت و پرداخت در دسترس است."
-                        break@load
+                    if (pages == 1 && (response.code in listOf(404, 501) || response.success && response.isHtml)) {
+                        if (permissions.optBoolean("canCreateSaleInvoice")) {
+                            snapshot = LEGACY_SALE
+                            permissions.put("canCreatePurchaseInvoice", false)
+                            progress("در حال دریافت فهرست فروش از تراز")
+                            supplementary += legacyProducts(origin, user, store, scope)
+                            for (table in listOf("warehouses", "persons")) {
+                                if (table == "persons" && bootstrap != null) continue
+                                val records = try {
+                                    legacyCollection(origin, user, store, table)
+                                } catch (error: ApiFailure) {
+                                    if (table != "persons" || error.code != 403) throw error
+                                    notice = "فهرست کالا آماده است. برای انتخاب طرف‌حساب، دسترسی مشاهدهٔ اشخاص را در تراز بررسی کنید."
+                                    emptyList()
+                                }
+                                supplementary += records.filter { it.isLegacyActive() }
+                                    .map { row ->
+                                        val label = row.string("name").ifBlank { row.string("companyName") }.ifBlank { row.getString("id") }
+                                        Reference(scope, table, row.getString("id"), label,
+                                            obj("code" to row.string("personCode")).toString())
+                                    }
+                            }
+                            if (bootstrap == null) {
+                                val profile = api.authorized(origin, user, "/api/data/company_profile", store)
+                                require(profile.store == store) { "تنظیمات به کسب‌وکار فعال تعلق ندارد." }
+                                val currency = profile.requireSuccess().getString("currency")
+                                val years = legacyCollection(origin, user, store, "financial_years")
+                                    .filter { it.string("status") == "open" && !it.optBoolean("isClosed") }
+                                    .map { year -> obj("startDate" to year.getString("startDate").take(10),
+                                        "endDate" to year.getString("endDate").take(10)) }
+                                supplementary += Reference(scope, "profile", "profile", name,
+                                    obj("currency" to currency, "financialYears" to JSONArray(years)).toString())
+                            }
+                            break@load
+                        }
+                        if (bootstrap != null && old?.snapshotVersion.isNullOrEmpty()) {
+                            notice = "$OLD_MOBILE_NOTICE ثبت دریافت و پرداخت در دسترس است."
+                            break@load
+                        }
                     }
                     val page = response.requireSuccess()
                     verifyScope(page, user, store)
@@ -371,7 +441,7 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         val profile = rows.singleOrNull { it.kind == "profile" }?.data()
         val currency = bootstrap?.string("currency")?.ifBlank { null } ?: profile?.string("currency").orEmpty()
         if (invoices && notice.isEmpty()) require(currency.isNotBlank()) { "ارز پایه در مراجع سرور موجود نیست." }
-        if (invoices && notice.isNotEmpty()) {
+        if (invoices && notice.isNotEmpty() && snapshot != LEGACY_SALE) {
             permissions.put("canCreateSaleInvoice", false)
             permissions.put("canCreatePurchaseInvoice", false)
         }
@@ -432,10 +502,14 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             }
             val dependency = data.string("personId").takeIf { it.startsWith("local:") }?.removePrefix("local:")
             if (dependency != null) require(dao.document(scope, dependency)?.kind == "person") { "شخص محلی یافت نشد." }
+            val legacySale = kind == "invoice" && workspace.snapshotVersion == LEGACY_SALE
+            if (legacySale) require(old?.remoteId == null && data.string("type") == "sale") {
+                "این سرور از ویرایش پیش‌نویس ارسال‌شده پشتیبانی نمی‌کند."
+            }
             val path = when (kind) {
                 "person" -> "/api/persons/record"
                 "receipt" -> "/api/receipts"
-                else -> if (old?.remoteId == null) DRAFTS else {
+                else -> if (legacySale) LEGACY_DRAFTS else if (old?.remoteId == null) DRAFTS else {
                     val idPath = (workspace.origin + DRAFTS).toHttpUrl().newBuilder().addPathSegment(old.remoteId).build().encodedPath
                     idPath
                 }
@@ -443,6 +517,8 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             val method = if (kind == "invoice" && old?.remoteId != null) "PATCH" else "POST"
             if (method == "PATCH") data.put("version", requireNotNull(old?.version))
             if (kind != "person") data.put("operationId", operation)
+            val payload = if (legacySale) legacySaleDraft(data, operation, workspace,
+                dao.references(scope).first().filter { it.kind == "products" }) else data
             val now = System.currentTimeMillis()
             if (supersedes != null) {
                 val rejected = requireNotNull(dao.operation(scope, supersedes))
@@ -450,8 +526,8 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
                 dao.outbox(rejected.copy(state = "RESOLVED", reason = "رسید اصلاح‌شده در صف قرار گرفت"))
             }
             dao.document(Document(scope, id, kind, form.toString(), now, old?.remoteId, old?.number, old?.version))
-            dao.outbox(Outbox(scope, operation, id, kind, data.toString(), method, path, now,
-                dependsOn = dependency, wire = if (dependency == null) data.toString() else null, supersedes = supersedes))
+            dao.outbox(Outbox(scope, operation, id, kind, payload.toString(), method, path, now,
+                dependsOn = dependency, wire = if (dependency == null) payload.toString() else null, supersedes = supersedes))
         }
         schedule(scope)
         return operation
@@ -491,8 +567,11 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         val now = System.currentTimeMillis()
         val task = db.withTransaction {
             val ready = dao.ready(scope, now) ?: return@withTransaction null
-            val wire = ready.wire ?: JSONObject(ready.template).put("personId",
-                requireNotNull(dao.document(scope, requireNotNull(ready.dependsOn))?.remoteId)).toString()
+            val wire = ready.wire ?: JSONObject(ready.template).apply {
+                val person = requireNotNull(dao.document(scope, requireNotNull(ready.dependsOn))?.remoteId)
+                put("personId", person)
+                if (ready.path == LEGACY_DRAFTS) put("customerId", person)
+            }.toString()
             ready.copy(wire = wire, state = "SENDING", attempts = ready.attempts + 1,
                 lease = now + 90_000).also { dao.outbox(it) }
         } ?: return@withLock dao.nextSend(scope)?.let { (it - now).coerceAtLeast(1L) } ?: -1L
@@ -540,7 +619,7 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             "receipt" -> "receiptNumber"
             else -> "invoiceNumber"
         })
-        val version = data.optInt("version", -1)
+        val version = data.optInt("version", if (task.path == LEGACY_DRAFTS) 1 else -1)
         if (response.code !in listOf(200, 201) || response.ack != task.id || id.isBlank() || number.isBlank() ||
             task.kind == "invoice" && (data.string("status") != "draft" || version < 1)
         ) {

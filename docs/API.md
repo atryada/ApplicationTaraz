@@ -22,6 +22,8 @@
 | بازیابی نتیجهٔ پیش‌نویس | `GET /api/v2/mobile/operations/:id` | نیازمند توسعه در نصب فعلی. سورس تغییرات تحویل شده است. | نتیجه با همان شناسه فقط برای مالک و کسب‌وکار |
 | مسیرهای نمونه | `/api/v1/mobile/receipts/receive`، `invoices/sale`، `products/search` و `sync/batch` | نمونه | بازبینی کد. اپ آن‌ها را فراخوانی نمی‌کند. |
 
+در سرور فاقد مراجع v2، فروش سریع از `GET /api/data/products` و `GET /api/data/warehouses` و مراجع مورد نیاز کسب‌وکار استفاده می‌کند. ثبت اولیه از `POST /api/data/products/append` و `POST /api/data/sales_invoices/append` انجام می‌شود. در هر دو مسیر، عملیات با شناسهٔ ثابت و سرآیند تأیید آفلاین تطبیق داده می‌شود. پیش‌نویس با `status=draft` و `isDraft=true` ذخیره می‌شود. ویرایش پیش‌نویسِ ارسال‌شده همچنان به v2 نیاز دارد.
+
 ## نشست و وضعیت
 
 - `GET /api/health` باید 200 و `{"status":"ok"}` برگرداند. پاسخ کشف UDP شامل `query`، `name`، `port`، `scheme` و در صورت تنظیم `origin` است. origin معتبر HTTPS مقدم است.

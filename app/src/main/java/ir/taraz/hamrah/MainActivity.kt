@@ -73,7 +73,9 @@ private fun TarazScreen(m: TarazModel) {
             LaunchedEffect(workspace?.scope) {
                 val work = workspace ?: return@LaunchedEffect
                 try {
-                    m.repo.refreshSaleCatalog(work)
+                    if (work.referenceNotice.startsWith(OLD_MOBILE_NOTICE)) {
+                        m.repo.prepare(work.origin, work.user, work.store, work.name) {}
+                    } else m.repo.refreshSaleCatalog(work)
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     throw error
                 } catch (_: Exception) {
