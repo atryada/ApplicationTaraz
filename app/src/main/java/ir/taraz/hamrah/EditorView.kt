@@ -19,6 +19,7 @@ internal fun EditorView(
     var pending by remember { mutableStateOf<OperationConfirmation?>(null) }
     var validation by remember { mutableStateOf("") }
     val form = editor.fields
+    val quickSale = editor.kind == "invoice" && form.optBoolean("quickSale")
     val current = docs.firstOrNull { it.id == editor.id }
     val update = { fields: JSONObject -> validation = ""; m.update(work, fields) }
     fun set(key: String, value: String) = update(JSONObject(form.toString()).put(key, value))
@@ -29,9 +30,16 @@ internal fun EditorView(
     }
 
     val focus = LocalFocusManager.current
+    val onlyWarehouse = refs.singleOrNull { it.kind == "warehouses" }
+    LaunchedEffect(editor.id, onlyWarehouse?.id) {
+        if (quickSale && onlyWarehouse != null && form.string("warehouseId").isBlank()) {
+            set("warehouseId", onlyWarehouse.id)
+        }
+    }
     Column(modifier) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (quickSale) QuickSaleCatalog(m, work, form, refs, update)
             when (editor.kind) {
                 "person" -> {
                     Panel {
@@ -97,7 +105,7 @@ internal fun EditorView(
                         }
                     } else {
                         SectionTitle("اقلام فاکتور")
-                        InvoiceLines(form, refs, work.currency, update)
+                        InvoiceLines(form, refs, work.currency, update, quickSale)
                     }
                 }
             }
@@ -164,7 +172,8 @@ private fun editorConfirmation(work: Workspace, editor: Editor, body: JSONObject
 private fun JSONObject.removeKey(key: String) = apply { remove(key) }
 
 @Composable
-private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: String, update: (JSONObject) -> Unit) {
+private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: String, update: (JSONObject) -> Unit,
+    quickSale: Boolean = false) {
     var pendingRemoval by remember { mutableStateOf<OperationConfirmation?>(null) }
     val items = form.optJSONArray("items").objects()
     val products = refs.filter { it.kind == "products" }
@@ -187,7 +196,8 @@ private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: Stri
             replace(items.toMutableList().apply { set(index, changed) })
         }
         Panel {
-            Picker("کالا", line.string("productId"), choices, { id ->
+            if (quickSale) SectionTitle(product?.string("name")?.ifBlank { null } ?: "قلم ${(index + 1).toString().fa()}")
+            else Picker("کالا", line.string("productId"), choices, { id ->
                 replace(items.toMutableList().apply { set(index, pick(id)) })
             })
             val units = product?.units().orEmpty().map {
@@ -209,7 +219,7 @@ private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: Stri
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("حذف قلم") }
         }
     }
-    key(items.size) {
+    if (!quickSale) key(items.size) {
         Picker("افزودن کالا با نام، کد یا بارکد", "", choices, { replace(items + pick(it)) })
     }
     OperationConfirmationDialog(pendingRemoval, { pendingRemoval = null })

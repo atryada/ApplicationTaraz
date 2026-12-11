@@ -51,6 +51,9 @@ internal fun Home(m: TarazModel, work: Workspace, queue: List<Outbox>) {
         }
     }
 
+    Action("فروش سریع", m.busy || !work.permits("canCreateSaleInvoice")) {
+        m.begin(work, "invoice", "sale", quickSale = true)
+    }
     SectionTitle("عملیات")
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val twoColumns = maxWidth >= 300.dp && LocalDensity.current.fontScale <= 1.3f

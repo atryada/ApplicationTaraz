@@ -171,11 +171,12 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal fun begin(work: Workspace, kind: String, type: String, existing: Document? = null,
-        personId: String? = null) = run {
+        personId: String? = null, quickSale: Boolean = false) = run {
         val id = existing?.id ?: operationId()
         val fields = existing?.let { JSONObject(it.form) } ?: obj("type" to type, "date" to jalali(),
             "paymentChannel" to "cashbox")
         if (personId != null) fields.put("personId", personId)
+        if (quickSale) fields.put("quickSale", true)
         if (kind == "invoice" && existing == null) {
             repo.dao.document(Document(work.scope, id, kind, fields.toString(), System.currentTimeMillis()))
         }

@@ -111,6 +111,16 @@ class RealRoutesTest {
         val personId = operationId()
         val person = obj("type" to "real", "firstName" to "مینا", "lastName" to "آزمایشی", "role" to "customer",
             "mobile" to "09121234567", "phone" to "02144556677", "email" to "mina@example.test")
+        repo.refreshSaleCatalog(work)
+        assertTrue(repo.dao.references(work.scope).first().any { it.kind == "products" && it.id == "k1" })
+        val productInput = obj("id" to ("p-mobile-" + operationId()), "name" to "کالای فروش سریع",
+            "code" to "FAST-001", "unit" to "عدد", "salePrice" to 2500)
+        val product = repo.createSaleProduct(work, productInput)
+        assertEquals(product, repo.createSaleProduct(work, productInput))
+        val quick = addQuickSaleItem(addQuickSaleItem(obj(), product), product)
+        val line = quick.getJSONArray("items").getJSONObject(0)
+        assertEquals(product.id, line.string("productId"))
+        assertEquals("2", line.string("quantity"))
         val refs = repo.dao.references(work.scope).first()
         val personWire = validateAndSerialize(work, personId, "person", person, refs)
         val personRef = "local:$personId"
@@ -118,8 +128,7 @@ class RealRoutesTest {
         val receipt = obj("type" to "receive", "personId" to personRef, "paymentChannel" to "cashbox",
             "resourceId" to "cash", "amount" to "۲۵٬۰۰۰", "date" to "۱۴۰۵/۰۹/۱۵")
         val draft = obj("type" to "sale", "personId" to personRef, "warehouseId" to "w1", "date" to "۱۴۰۵/۰۹/۱۵",
-            "items" to JSONArray(listOf(obj("productId" to "k1", "selectedUnit" to "عدد", "quantity" to "۲",
-                "unitPrice" to "۲۵۰۰", "discountPercent" to "۰", "taxPercent" to "۰"))))
+            "items" to quick.getJSONArray("items"))
         val receiptLocal = operationId()
         val draftLocal = operationId()
         repo.enqueue(work, personId, "person", person.put("name", personWire.string("name")), personWire)

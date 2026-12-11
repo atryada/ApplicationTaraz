@@ -207,6 +207,44 @@ mobileV2Router.get('/reference-data', (req, res, next) => guard(req, res, next, 
   });
 }));
 
+mobileV2Router.post('/products', (req, res, next) => guard(req, res, next, async () => {
+  const user = await workspaceUser(req);
+  if (!user || !hasPagePermission(user, 'products') || !permitted(user, 'sale') ||
+      ['viewer', 'guest', 'customer'].includes(user.role)) {
+    return res.status(user ? 403 : 401).json({ error: 'مجوز ثبت کالا در فروش همراه را ندارید.' });
+  }
+  const body = req.body as Row;
+  const input = (key: string) => typeof body?.[key] === 'string' ? body[key].trim() : '';
+  const id = input('id'), name = input('name'), code = input('code'), barcode = input('barcode'), unit = input('unit');
+  const price = body?.salePrice;
+  if (!/^p-mobile-[0-9a-f]{32}$/.test(id) || !name || name.length > 200 || !code || code.length > 64 ||
+      barcode.length > 64 || !unit || unit.length > 32 || typeof price !== 'number' ||
+      !Number.isFinite(price) || price < 0 || price >= 1e14) {
+    return res.status(422).json({ error: 'نام، کد، واحد یا قیمت کالا معتبر نیست.' });
+  }
+  const result = await commitRows(['products'], data => {
+    const products = data.products || [];
+    const previous = products.find(row => String(row.id) === id);
+    if (previous) {
+      if (!active(previous) || previous.name !== name || previous.code !== code ||
+          String(previous.barcode || '') !== barcode || previous.unit !== unit ||
+          Number(previous.salePrice ?? previous.price) !== price) {
+        throw new MobileContractError(409, 'PRODUCT_CHANGED', 'این شناسه به کالای دیگری تعلق دارد.');
+      }
+      return { result: 200, changes: [] };
+    }
+    if (products.some(row => active(row) && (String(row.code || '').toLowerCase() === code.toLowerCase() ||
+        (barcode && String(row.barcode || '') === barcode)))) {
+      throw new MobileContractError(409, 'PRODUCT_DUPLICATE', 'کد یا بارکد کالا قبلاً ثبت شده است.');
+    }
+    const now = Date.now();
+    return { result: 201, changes: [{ table: 'products', row: { id, name, code, barcode, unit, type: 'product',
+      isActive: true, salePrice: price, price, initialStock: 0, stock: 0, createdAt: now, updatedAt: now } }] };
+  });
+  return res.status(result).json({ userId: String(user.id), storeId: storeContext.getStore() ?? 'default',
+    product: { id, name, code, barcode, salePrice: price, units: [{ name: unit, factor: 1 }] } });
+}));
+
 function saveDraft(req: Request, res: Response, next: NextFunction) {
   guard(req, res, next, async () => {
     const user = await workspaceUser(req);

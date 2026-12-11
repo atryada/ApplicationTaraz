@@ -40,6 +40,51 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
 
     // Sharing this lock with the worker gives a workspace change a clear boundary.
     private val workspaceLock = Mutex()
+    private val catalogLock = Mutex()
+
+    suspend fun refreshSaleCatalog(work: Workspace): Unit = catalogLock.withLock {
+        if (!work.permits("canCreateSaleInvoice")) return@withLock
+        val products = mutableListOf<Reference>()
+        val cursors = mutableSetOf<String>()
+        var cursor = ""
+        var version = ""
+        do {
+            require(cursors.add(cursor) && cursors.size <= 10_000) { "صفحه‌بندی فهرست کالا معتبر نیست." }
+            val url = (work.origin + "/api/v2/mobile/reference-data").toHttpUrl().newBuilder()
+                .addQueryParameter("kind", "products").addQueryParameter("limit", "200")
+                .apply { if (cursor.isNotBlank()) addQueryParameter("cursor", cursor) }.build()
+            val page = api.authorized(work.origin, work.user, url.encodedPath + "?" + url.encodedQuery, work.store)
+                .requireSuccess()
+            verifyScope(page, work.user, work.store)
+            val nextVersion = page.getString("snapshotVersion")
+            require(nextVersion.isNotBlank() && (version.isEmpty() || version == nextVersion)) { "فهرست کالا تغییر کرده است." }
+            version = nextVersion
+            products += references(work.scope, "products", page.getJSONArray("items"))
+            cursor = page.string("nextCursor")
+        } while (cursor.isNotEmpty())
+        db.withTransaction {
+            if (dao.workspace(work.scope)?.downloaded == work.downloaded) {
+                dao.clearProductReferences(work.scope)
+                dao.references(products)
+            }
+            Unit
+        }
+    }
+
+    suspend fun createSaleProduct(work: Workspace, data: JSONObject): Reference = catalogLock.withLock {
+        require(work.permits("canCreateSaleInvoice") && work.permits("canManageProducts")) { "مجوز ثبت کالا در دسترس نیست." }
+        val reply = api.authorized(work.origin, work.user, "/api/v2/mobile/products", work.store,
+            method = "POST", data = data.toString())
+        if (reply.code == 404 || reply.isHtml) throw ApiFailure(404, "مسیر ثبت کالای همراه روی سرور نصب نشده است.")
+        val payload = reply.requireSuccess()
+        verifyScope(payload, work.user, work.store)
+        val product = payload.getJSONObject("product")
+        require(product.getString("id") == data.getString("id") && product.getString("name").isNotBlank() &&
+            product.units().isNotEmpty()) { "تأیید ثبت کالا از تراز معتبر نبود." }
+        val reference = Reference(work.scope, "products", product.getString("id"), product.getString("name"), product.toString())
+        dao.references(listOf(reference))
+        reference
+    }
 
     suspend fun activate(scope: String) = workspaceLock.withLock {
         check(prefs.edit().putString("active", scope).commit())
@@ -365,8 +410,9 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         val work = WorkManager.getInstance(context)
         val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         val input = workDataOf("scope" to scope)
-        val request = OneTimeWorkRequestBuilder<SendWorker>().setInputData(input).setConstraints(network).build()
-        work.enqueueUniqueWork("taraz-send-$scope", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        // The ERP can be reachable on a LAN without internet validation.
+        val request = OneTimeWorkRequestBuilder<SendWorker>().setInputData(input).build()
+        work.enqueueUniqueWork("taraz-immediate-$scope", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         val rescue = PeriodicWorkRequestBuilder<SendWorker>(15, TimeUnit.MINUTES)
             .setInputData(input).setConstraints(network).build()
         work.enqueueUniquePeriodicWork("taraz-rescue-$scope", ExistingPeriodicWorkPolicy.KEEP, rescue)

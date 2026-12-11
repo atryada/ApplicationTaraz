@@ -70,6 +70,16 @@ private fun TarazScreen(m: TarazModel) {
             val refs by remember(active) { m.repo.dao.references(active) }.collectAsState(emptyList())
             val docs by remember(active) { m.repo.dao.documents(active) }.collectAsState(emptyList())
             val queue by remember(active) { m.repo.dao.outbox(active) }.collectAsState(emptyList())
+            LaunchedEffect(workspace?.scope) {
+                val work = workspace ?: return@LaunchedEffect
+                try {
+                    m.repo.refreshSaleCatalog(work)
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    // Retain the last complete local catalog when the server is unavailable.
+                }
+            }
             if (workspace != null) Content(m, workspace, refs, docs, queue)
             else Surface(Modifier.fillMaxSize()) {}
         }
@@ -466,7 +476,11 @@ private fun documentLabel(task: Outbox) = when (task.kind) {
 
 private fun editorLabel(editor: Editor) = when (editor.kind) {
     "person" -> "شخص جدید"
-    "invoice" -> if (editor.fields.string("type") == "purchase") "پیش‌نویس خرید" else "پیش‌نویس فروش"
+    "invoice" -> when {
+        editor.fields.optBoolean("quickSale") -> "فروش سریع"
+        editor.fields.string("type") == "purchase" -> "پیش‌نویس خرید"
+        else -> "پیش‌نویس فروش"
+    }
     else -> if (editor.fields.string("type") == "pay") "ثبت پرداخت" else "ثبت دریافت"
 }
 
