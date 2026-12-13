@@ -105,7 +105,7 @@ internal fun EditorView(
                         }
                     } else {
                         SectionTitle("اقلام فاکتور")
-                        InvoiceLines(form, refs, work.currency, update, quickSale)
+                        InvoiceLines(form, refs, work.currency, update, quickSale) { m.editor?.fields ?: form }
                     }
                 }
             }
@@ -115,9 +115,20 @@ internal fun EditorView(
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (validation.isNotBlank()) Notice(validation, error = true)
+                if (quickSale) {
+                    val lines = form.optJSONArray("items").objects()
+                    val total = quickSaleTotal(lines)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("${lines.size.toString().fa()} ردیف کالا", style = MaterialTheme.typography.labelLarge)
+                        if (lines.isNotEmpty() && total != null) {
+                            Text("جمع برآوردی  ${total.toPlainString().money()} ${work.currency}",
+                                style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
                 Action(when (editor.kind) {
                     "receipt" -> "مرور و ذخیرهٔ رسید"
-                    "invoice" -> "ذخیره و قرار دادن در صف"
+                    "invoice" -> if (quickSale) "بازبینی پیش‌نویس فروش" else "ذخیره و قرار دادن در صف"
                     else -> "ذخیرهٔ شخص"
                 }, m.busy) {
                     focus.clearFocus()
@@ -173,8 +184,9 @@ private fun JSONObject.removeKey(key: String) = apply { remove(key) }
 
 @Composable
 private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: String, update: (JSONObject) -> Unit,
-    quickSale: Boolean = false) {
+    quickSale: Boolean = false, latestForm: () -> JSONObject) {
     var pendingRemoval by remember { mutableStateOf<OperationConfirmation?>(null) }
+    var expandedLine by remember { mutableIntStateOf(-1) }
     val items = form.optJSONArray("items").objects()
     val products = refs.filter { it.kind == "products" }
     val choices = products.map {
@@ -196,27 +208,54 @@ private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: Stri
             replace(items.toMutableList().apply { set(index, changed) })
         }
         Panel {
-            if (quickSale) SectionTitle(product?.string("name")?.ifBlank { null } ?: "قلم ${(index + 1).toString().fa()}")
+            if (quickSale) {
+                SectionTitle(product?.string("name")?.ifBlank { null } ?: "قلم ${(index + 1).toString().fa()}")
+                Text("${line.string("unitPrice").money()} $currency / ${line.string("selectedUnit")}",
+                    style = MaterialTheme.typography.bodyMedium)
+                val count = line.string("quantity").decimal()
+                fun step(delta: Int) {
+                    val current = latestForm()
+                    val latestItems = current.optJSONArray("items").objects().toMutableList()
+                    val item = latestItems.getOrNull(index) ?: return
+                    if (item.string("productId") != line.string("productId")) return
+                    val next = (item.string("quantity").decimal() ?: return) + delta.toBigDecimal()
+                    if (next.signum() <= 0 || next.toPlainString().decimal() == null) return
+                    latestItems[index] = JSONObject(item.toString()).put("quantity", next.toPlainString())
+                    update(JSONObject(current.toString()).put("items", JSONArray(latestItems)))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { step(-1) }, enabled = count != null && count > 1.toBigDecimal()) { Text("−") }
+                    Text("${line.string("quantity").fa()} ${line.string("selectedUnit")}", style = MaterialTheme.typography.titleMedium)
+                    OutlinedButton(onClick = { step(1) }, enabled = count != null) { Text("+") }
+                }
+                TextButton(onClick = { expandedLine = if (expandedLine == index) -1 else index }) {
+                    Text(if (expandedLine == index) "بستن جزئیات" else "ویرایش قلم")
+                }
+            }
             else Picker("کالا", line.string("productId"), choices, { id ->
                 replace(items.toMutableList().apply { set(index, pick(id)) })
             })
-            val units = product?.units().orEmpty().map {
-                Choice(it.string("name"), it.string("name"), "ضریب ${it.string("factor").fa()}")
-            }
-            Picker("واحد", line.string("selectedUnit"), units, { set("selectedUnit", it) })
-            Field("تعداد", line.string("quantity"), { set("quantity", it) }, KeyboardType.Decimal, ltr = true)
-            Field("قیمت واحد ($currency)", line.string("unitPrice"), { set("unitPrice", it) }, KeyboardType.Decimal, ltr = true)
-            Field("تخفیف (درصد)", line.string("discountPercent"), { set("discountPercent", it) },
-                KeyboardType.Decimal, ltr = true)
-            Field("مالیات (درصد)", line.string("taxPercent"), { set("taxPercent", it) }, KeyboardType.Decimal, ltr = true)
-            TextButton({
-                pendingRemoval = OperationConfirmation("تأیید حذف قلم",
-                    "این ردیف از پیش‌نویس محلی فاکتور حذف می‌شود.", "حذف قلم",
-                    listOf("کالا" to choices.firstOrNull { it.id == line.string("productId") }?.label.orEmpty())) {
-                    replace(items.filterIndexed { position, _ -> position != index })
+            if (!quickSale || expandedLine == index) {
+                val units = product?.units().orEmpty().map {
+                    Choice(it.string("name"), it.string("name"), "ضریب ${it.string("factor").fa()}")
                 }
-            },
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("حذف قلم") }
+                Picker("واحد", line.string("selectedUnit"), units, { set("selectedUnit", it) })
+                Field("تعداد", line.string("quantity"), { set("quantity", it) }, KeyboardType.Decimal, ltr = true)
+                Field("قیمت واحد ($currency)", line.string("unitPrice"), { set("unitPrice", it) }, KeyboardType.Decimal, ltr = true)
+                Field("تخفیف (درصد)", line.string("discountPercent"), { set("discountPercent", it) },
+                    KeyboardType.Decimal, ltr = true)
+                Field("مالیات (درصد)", line.string("taxPercent"), { set("taxPercent", it) }, KeyboardType.Decimal, ltr = true)
+                TextButton({
+                    pendingRemoval = OperationConfirmation("تأیید حذف قلم",
+                        "این ردیف از پیش‌نویس محلی فاکتور حذف می‌شود.", "حذف قلم",
+                        listOf("کالا" to choices.firstOrNull { it.id == line.string("productId") }?.label.orEmpty())) {
+                        expandedLine = -1
+                        replace(items.filterIndexed { position, _ -> position != index })
+                    }
+                },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("حذف قلم") }
+            }
         }
     }
     if (!quickSale) key(items.size) {

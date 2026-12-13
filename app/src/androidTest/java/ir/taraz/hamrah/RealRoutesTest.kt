@@ -129,6 +129,7 @@ class RealRoutesTest {
         val line = quick.getJSONArray("items").getJSONObject(0)
         assertEquals(product.id, line.string("productId"))
         assertEquals("2", line.string("quantity"))
+        assertEquals("5000", quickSaleTotal(quick.getJSONArray("items").objects())?.toPlainString())
         val refs = repo.dao.references(work.scope).first()
         val personWire = validateAndSerialize(work, personId, "person", person, refs)
         val personRef = "local:$personId"
