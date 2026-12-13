@@ -46,22 +46,37 @@ internal fun String.gregorian(): LocalDate {
     }
 }
 
+private fun JSONObject.required(key: String, label: String) = string(key).trim().also {
+    require(it.isNotBlank()) { "$label را انتخاب یا وارد کنید." }
+}
+
+private fun JSONObject.invoiceWarehouse(refs: List<Reference>) = required("warehouseId", "انبار").also { id ->
+    require(refs.any { it.kind == "warehouses" && it.id == id }) { "انبار مجاز را انتخاب کنید." }
+}
+
+private fun JSONObject.selectedPerson(refs: List<Reference>) = required("personId", "طرف‌حساب").also { id ->
+    require(refs.any { it.kind == "persons" && it.id == id }) { "طرف‌حساب فعال را انتخاب کنید." }
+}
+
+private fun JSONObject.operationDate(work: Workspace, receipt: Boolean = false): String {
+    val date = string("date").gregorian().toString()
+    val periods = work.financialPeriods()
+    if (receipt || periods.isNotEmpty()) require(periods.any { date in it }) {
+        "تاریخ باید در دورهٔ مالی باز باشد."
+    }
+    return date
+}
+
+internal fun validateSaleHeader(work: Workspace, form: JSONObject, refs: List<Reference>) {
+    require(work.permits(permission("invoice", "sale"))) { "مجوز فرم در دسترس نیست." }
+    form.selectedPerson(refs)
+    form.operationDate(work)
+    form.invoiceWarehouse(refs)
+}
+
 internal fun validateAndSerialize(work: Workspace, id: String, kind: String, form: JSONObject, refs: List<Reference>): JSONObject {
-    fun required(key: String, label: String) = form.string(key).trim().also {
-        require(it.isNotBlank()) { "$label را انتخاب یا وارد کنید." }
-    }
+    fun required(key: String, label: String) = form.required(key, label)
     fun hasReference(type: String, key: String) = refs.any { it.kind == type && it.id == key }
-    fun person() = required("personId", "طرف‌حساب").also {
-        require(hasReference("persons", it)) { "طرف‌حساب فعال را انتخاب کنید." }
-    }
-    fun date(): String {
-        val date = form.string("date").gregorian().toString()
-        val periods = work.financialPeriods()
-        if (kind == "receipt" || periods.isNotEmpty()) require(periods.any { date in it }) {
-            "تاریخ باید در دورهٔ مالی باز باشد."
-        }
-        return date
-    }
     val type = form.string("type")
     require(work.permits(permission(kind, type))) { "مجوز فرم در دسترس نیست." }
     return when (kind) {
@@ -102,14 +117,13 @@ internal fun validateAndSerialize(work: Workspace, id: String, kind: String, for
             require(work.currency.isNotBlank()) { "ارز پایه در دسترس نیست." }
             val time = form.string("time").trim().ascii()
             require(time.isEmpty() || time.matches(Regex("([01][0-9]|2[0-3]):[0-5][0-9]"))) { "ساعت را مانند ۱۰:۳۰ وارد کنید." }
-            obj("type" to type, "personId" to person(), "paymentChannel" to channel, "resourceId" to resource,
-                "amount" to amount, "currency" to work.currency, "date" to date(),
+            obj("type" to type, "personId" to form.selectedPerson(refs), "paymentChannel" to channel, "resourceId" to resource,
+                "amount" to amount, "currency" to work.currency, "date" to form.operationDate(work, receipt = true),
                 "time" to time.takeIf { it.isNotEmpty() }, "trackingNumber" to form.string("trackingNumber").trim().ascii(),
                 "description" to form.string("description").trim())
         }
         else -> {
-            val warehouse = required("warehouseId", "انبار")
-            require(hasReference("warehouses", warehouse)) { "انبار مجاز را انتخاب کنید." }
+            val warehouse = form.invoiceWarehouse(refs)
             val lines = form.optJSONArray("items").objects()
             require(lines.isNotEmpty()) { "حداقل یک قلم کالا وارد کنید." }
             val items = lines.mapIndexed { index, line ->
@@ -127,7 +141,7 @@ internal fun validateAndSerialize(work: Workspace, id: String, kind: String, for
                 obj("productId" to line.string("productId"), "selectedUnit" to unit, "quantity" to quantity,
                     "unitPrice" to price, "discountPercent" to discount, "taxPercent" to tax)
             }
-            obj("type" to type, "personId" to person(), "warehouseId" to warehouse, "date" to date(),
+            obj("type" to type, "personId" to form.selectedPerson(refs), "warehouseId" to warehouse, "date" to form.operationDate(work),
                 "items" to JSONArray(items))
         }
     }

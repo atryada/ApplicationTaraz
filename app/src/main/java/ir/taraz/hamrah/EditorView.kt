@@ -5,21 +5,27 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable
 internal fun EditorView(
-    m: TarazModel, work: Workspace, editor: Editor, refs: List<Reference>, docs: List<Document>, modifier: Modifier
+    m: TarazModel, work: Workspace, editor: Editor, refs: List<Reference>, docs: List<Document>, modifier: Modifier,
+    saleItems: Boolean, onSaleStepChange: (Boolean) -> Unit
 ) {
     var pending by remember { mutableStateOf<OperationConfirmation?>(null) }
     var validation by remember { mutableStateOf("") }
     val form = editor.fields
-    val quickSale = editor.kind == "invoice" && form.optBoolean("quickSale")
+    val sale = editor.kind == "invoice" && form.string("type") == "sale"
+    val saleLines = if (saleItems) form.optJSONArray("items").objects() else emptyList()
     val current = docs.firstOrNull { it.id == editor.id }
     val update = { fields: JSONObject -> validation = ""; m.update(work, fields) }
     fun set(key: String, value: String) = update(JSONObject(form.toString()).put(key, value))
@@ -32,14 +38,13 @@ internal fun EditorView(
     val focus = LocalFocusManager.current
     val onlyWarehouse = refs.singleOrNull { it.kind == "warehouses" }
     LaunchedEffect(editor.id, onlyWarehouse?.id) {
-        if (quickSale && onlyWarehouse != null && form.string("warehouseId").isBlank()) {
+        if (sale && onlyWarehouse != null && m.editor?.fields?.string("warehouseId") == "") {
             set("warehouseId", onlyWarehouse.id)
         }
     }
     Column(modifier) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (quickSale) QuickSaleCatalog(m, work, form, refs, update)
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when (editor.kind) {
                 "person" -> {
                     Panel {
@@ -74,8 +79,16 @@ internal fun EditorView(
                 }
                 else -> {
                     val balances = if (editor.kind == "receipt") rememberPersonBalances(m, work) else null
-                    Panel {
-                        SectionTitle(if (editor.kind == "receipt") "مشخصات رسید" else "مشخصات فاکتور")
+                    if (saleItems) {
+                        SaleHeaderSummary(form, refs) { onSaleStepChange(false) }
+                        if (saleLines.isEmpty()) Notice("برای شروع، کالا را از فهرست انتخاب کنید.")
+                        InvoiceLines(form, refs, work.currency, update, quickSale = true) { m.editor?.fields ?: form }
+                    } else Panel {
+                        SectionTitle(when {
+                            sale -> "۱ از ۲ · سربرگ فاکتور"
+                            editor.kind == "receipt" -> "مشخصات رسید"
+                            else -> "مشخصات فاکتور"
+                        })
                         PersonPicker(form.string("personId"), refs.filter { it.kind == "persons" }, { set("personId", it) },
                             if (work.permits("canManagePersons") && !m.busy) m::newPerson else null, balances, work.currency)
                         PersianDateField(form.string("date"), work, editor.kind == "receipt") { set("date", it) }
@@ -103,9 +116,9 @@ internal fun EditorView(
                             Field("شمارهٔ پیگیری (اختیاری)", form.string("trackingNumber"), { set("trackingNumber", it) })
                             Field("شرح (اختیاری)", form.string("description"), { set("description", it) })
                         }
-                    } else {
+                    } else if (!sale) {
                         SectionTitle("اقلام فاکتور")
-                        InvoiceLines(form, refs, work.currency, update, quickSale) { m.editor?.fields ?: form }
+                        InvoiceLines(form, refs, work.currency, update) { m.editor?.fields ?: form }
                     }
                 }
             }
@@ -115,33 +128,57 @@ internal fun EditorView(
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (validation.isNotBlank()) Notice(validation, error = true)
-                if (quickSale) {
-                    val lines = form.optJSONArray("items").objects()
-                    val total = quickSaleTotal(lines)
+                if (saleItems) {
+                    val total = quickSaleTotal(saleLines)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("${lines.size.toString().fa()} ردیف کالا", style = MaterialTheme.typography.labelLarge)
-                        if (lines.isNotEmpty() && total != null) {
-                            Text("جمع برآوردی  ${total.toPlainString().money()} ${work.currency}",
-                                style = MaterialTheme.typography.labelLarge)
+                        Text("${saleLines.size.toString().fa()} ردیف کالا", style = MaterialTheme.typography.labelLarge)
+                        if (saleLines.isNotEmpty() && total != null) {
+                            Text("جمع برآوردی: ${total.toPlainString().money()} ${work.currency}",
+                                Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.labelLarge,
+                                textAlign = TextAlign.End)
                         }
                     }
+                    SaleProductPicker(m, work, form, refs, update, primary = saleLines.isEmpty())
                 }
                 Action(when (editor.kind) {
                     "receipt" -> "مرور و ذخیرهٔ رسید"
-                    "invoice" -> if (quickSale) "بازبینی پیش‌نویس فروش" else "ذخیره و قرار دادن در صف"
-                    else -> "ذخیرهٔ شخص"
-                }, m.busy) {
-                    focus.clearFocus()
-                    val result = runCatching { validateAndSerialize(work, editor.id, editor.kind, form, refs) }
-                    result.onSuccess { body ->
-                        pending = editorConfirmation(work, editor, body, refs) { m.save(work, editor, body) }
+                    "invoice" -> when {
+                        saleItems -> "بازبینی پیش‌نویس فروش"
+                        sale -> "ادامه به اقلام فاکتور"
+                        else -> "ذخیره و قرار دادن در صف"
                     }
-                        .onFailure { validation = it.message ?: "فرم معتبر نیست." }
+                    else -> "ذخیرهٔ شخص"
+                }, m.busy || (saleItems && saleLines.isEmpty())) {
+                    focus.clearFocus()
+                    runCatching {
+                        if (sale && !saleItems) {
+                            validateSaleHeader(work, form, refs)
+                            onSaleStepChange(true)
+                        } else {
+                            val body = validateAndSerialize(work, editor.id, editor.kind, form, refs)
+                            pending = editorConfirmation(work, editor, body, refs) { m.save(work, editor, body) }
+                        }
+                    }.onFailure { validation = it.message ?: "فرم معتبر نیست." }
                 }
             }
         }
     }
     OperationConfirmationDialog(pending, { pending = null }, enabled = !m.busy)
+}
+
+@Composable
+private fun SaleHeaderSummary(form: JSONObject, refs: List<Reference>, onEdit: () -> Unit) {
+    val person = refs.firstOrNull { it.kind == "persons" && it.id == form.string("personId") }
+    val warehouse = refs.firstOrNull { it.kind == "warehouses" && it.id == form.string("warehouseId") }
+    Panel {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("۲ از ۲ · اقلام فاکتور", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            TextButton(onClick = onEdit) { Text("ویرایش سربرگ") }
+        }
+        Text(person?.name ?: "طرف‌حساب نامعتبر", style = MaterialTheme.typography.titleMedium)
+        Text("تاریخ: ${form.string("date").fa()}   ·   انبار: ${warehouse?.name ?: "نامعتبر"}",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 private fun editorConfirmation(work: Workspace, editor: Editor, body: JSONObject, refs: List<Reference>,
@@ -188,30 +225,35 @@ private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: Stri
     var pendingRemoval by remember { mutableStateOf<OperationConfirmation?>(null) }
     var expandedLine by remember { mutableIntStateOf(-1) }
     val items = form.optJSONArray("items").objects()
-    val products = refs.filter { it.kind == "products" }
-    val choices = products.map {
+    val products = remember(refs) { refs.filter { it.kind == "products" }.associateBy { it.id } }
+    val choices = remember(products, quickSale) { if (quickSale) emptyList() else products.values.map {
         val data = it.data()
         Choice(it.id, it.name, listOf(data.string("code"), data.string("barcode")).filter(String::isNotBlank).joinToString("  "))
-    }
+    } }
     fun replace(new: List<JSONObject>) = update(JSONObject(form.toString()).put("items", JSONArray(new)))
     fun pick(id: String): JSONObject {
-        val product = products.first { it.id == id }.data()
+        val product = products.getValue(id).data()
         val firstUnit = product.units().firstOrNull()
         val price = product.string(if (form.string("type") == "sale") "salePrice" else "purchasePrice")
         return obj("productId" to id, "selectedUnit" to firstUnit?.string("name").orEmpty(), "quantity" to "۱",
             "unitPrice" to price.fa(), "discountPercent" to "۰", "taxPercent" to product.string("taxPercent").ifBlank { "0" }.fa())
     }
     items.forEachIndexed { index, line ->
-        val product = products.firstOrNull { it.id == line.string("productId") }?.data()
+        val reference = products[line.string("productId")]
+        val product = reference?.data()
         fun set(key: String, value: String) {
             val changed = JSONObject(line.toString()).put(key, value)
             replace(items.toMutableList().apply { set(index, changed) })
         }
         Panel {
             if (quickSale) {
-                SectionTitle(product?.string("name")?.ifBlank { null } ?: "قلم ${(index + 1).toString().fa()}")
+                SectionTitle(reference?.name ?: "قلم ${(index + 1).toString().fa()}")
                 Text("${line.string("unitPrice").money()} $currency / ${line.string("selectedUnit")}",
                     style = MaterialTheme.typography.bodyMedium)
+                quickSaleTotal(listOf(line))?.let {
+                    Text("جمع ردیف: ${it.toPlainString().money()} $currency", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary)
+                }
                 val count = line.string("quantity").decimal()
                 fun step(delta: Int) {
                     val current = latestForm()
@@ -224,10 +266,12 @@ private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: Stri
                     update(JSONObject(current.toString()).put("items", JSONArray(latestItems)))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { step(-1) }, enabled = count != null && count > 1.toBigDecimal()) { Text("−") }
+                    verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { step(-1) }, enabled = count != null && count > 1.toBigDecimal(),
+                        modifier = Modifier.semantics { contentDescription = "کاهش تعداد" }) { Text("−") }
                     Text("${line.string("quantity").fa()} ${line.string("selectedUnit")}", style = MaterialTheme.typography.titleMedium)
-                    OutlinedButton(onClick = { step(1) }, enabled = count != null) { Text("+") }
+                    OutlinedButton(onClick = { step(1) }, enabled = count != null,
+                        modifier = Modifier.semantics { contentDescription = "افزایش تعداد" }) { Text("+") }
                 }
                 TextButton(onClick = { expandedLine = if (expandedLine == index) -1 else index }) {
                     Text(if (expandedLine == index) "بستن جزئیات" else "ویرایش قلم")
@@ -249,7 +293,7 @@ private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: Stri
                 TextButton({
                     pendingRemoval = OperationConfirmation("تأیید حذف قلم",
                         "این ردیف از پیش‌نویس محلی فاکتور حذف می‌شود.", "حذف قلم",
-                        listOf("کالا" to choices.firstOrNull { it.id == line.string("productId") }?.label.orEmpty())) {
+                        listOf("کالا" to reference?.name.orEmpty())) {
                         expandedLine = -1
                         replace(items.filterIndexed { position, _ -> position != index })
                     }

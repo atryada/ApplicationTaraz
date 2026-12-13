@@ -91,11 +91,14 @@ private fun TarazScreen(m: TarazModel) {
 @Composable
 private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs: List<Document>, queue: List<Outbox>) {
     var pendingStore by remember(m.screen, work?.scope) { mutableStateOf<OperationConfirmation?>(null) }
+    val editor = m.editor
+    var saleItems by rememberSaveable(work?.scope, editor?.id) { mutableStateOf(false) }
     val context = LocalContext.current
     val versionName = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
     fun back() {
         if (m.busy) return
-        if (m.screen == "editor") m.closeEditor()
+        if (m.screen == "editor" && saleItems) saleItems = false
+        else if (m.screen == "editor") m.closeEditor()
         else m.go(if (work == null) "connect" else "home")
     }
     BackHandler(m.screen != "home" && !(work == null && m.screen == "connect")) { back() }
@@ -135,9 +138,10 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                 Notice(m.note, Modifier.widthIn(max = 640.dp).padding(horizontal = 16.dp, vertical = 8.dp))
             }
             val body = Modifier.widthIn(max = 640.dp).fillMaxWidth().weight(1f)
-            val editor = m.editor
             if (m.screen == "editor" && work != null && editor != null) {
-                key(editor.id) { EditorView(m, work, editor, withLocalPeople(work, refs, docs), docs, body) }
+                key(editor.id, saleItems) {
+                    EditorView(m, work, editor, withLocalPeople(work, refs, docs), docs, body, saleItems) { saleItems = it }
+                }
             } else if (m.screen == "people" && work != null) {
                 PeopleDirectory(m, work, withLocalPeople(work, refs, docs).filter { it.kind == "persons" }, body)
             } else if (m.screen == "checks" && work != null) {
