@@ -78,6 +78,8 @@ app.get('/fixture-state', (_req, res) => {
         .some((doc: any) => doc.sourceId === row.id && doc.sourceType === 'invoice_sale' && doc.status === 'approved'),
     })),
     stockRows: state.warehouse_stocks?.length || 0,
+    sampleAvailableStock: (state.warehouse_stocks || []).find((row: any) =>
+      row.productId === 'k1' && row.warehouseId === 'w1')?.availableStock,
     nonzeroStockRows: stockBalances.length,
     accountingDocuments: state.accounting_documents?.length || 0,
     financialDigest: createHash('sha256').update(JSON.stringify([

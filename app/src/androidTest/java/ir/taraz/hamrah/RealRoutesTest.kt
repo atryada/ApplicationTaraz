@@ -244,10 +244,12 @@ class RealRoutesTest {
         assertEquals(2, finalDoc.version)
         val replay = repo.api.authorized(origin, work.user, final.path, work.store, final.method, final.wire, final.id)
         assertEquals(finalId, replay.ack)
-        val posted = repo.api.raw(origin, "/fixture-state").requireSuccess().getJSONArray("postedSales").objects().single()
+        val postedState = repo.api.raw(origin, "/fixture-state").requireSuccess()
+        val posted = postedState.getJSONArray("postedSales").objects().single()
         assertEquals(finalDoc.remoteId, posted.string("id"))
         assertEquals(2500, posted.getInt("totalAmount"))
         assertTrue(posted.getBoolean("assignedJournal"))
+        assertEquals(99, postedState.getInt("sampleAvailableStock"))
 
         val seller = repo.api.acceptSession(origin, repo.api.login(origin, "fixture-seller", "fixture", ""))
         val sellerWork = repo.prepare(origin, seller.user, work.store, work.name) {}
@@ -256,9 +258,14 @@ class RealRoutesTest {
         repo.activate(sellerWork.scope)
         val saleId = operationId()
         val sellerForm = JSONObject(finalForm.toString()).put("personId", remotePerson)
-        val sellerData = validateAndSerialize(sellerWork, saleId, "invoice", sellerForm,
-            listOf(goods, contact))
+        val sellerRefs = repo.dao.references(sellerWork.scope).first()
+        val sellerData = validateAndSerialize(sellerWork, saleId, "invoice", sellerForm, sellerRefs)
         assertTrue(runCatching { repo.enqueue(sellerWork, saleId, "invoice", sellerForm, sellerData, postSale = true) }.isFailure)
+        val draftId = repo.enqueue(sellerWork, saleId, "invoice", sellerForm, sellerData)
+        repo.sendNext(sellerWork.scope)
+        val savedDraft = requireNotNull(repo.dao.operation(sellerWork.scope, draftId))
+        assertEquals(savedDraft.reason, "ACK", savedDraft.state)
+        assertEquals("draft", JSONObject(savedDraft.detail).string("status"))
 
         val productAccount = repo.api.acceptSession(origin, repo.api.login(origin, "fixture-products", "fixture", ""))
         val productWork = repo.prepare(origin, productAccount.user, work.store, work.name) {}

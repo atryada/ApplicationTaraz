@@ -680,6 +680,7 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             review(task, "UNKNOWN", "پاسخ، نتیجهٔ ثبت را تأیید نکرد. همین عملیات را دوباره بررسی کنید.")
             return
         }
+        if (posted && !syncPostedSaleStock(workspace, task)) return
         db.withTransaction {
             val document = requireNotNull(dao.document(task.scope, task.localId))
             val form = if (posted) JSONObject(document.form).put("serverStatus", "final").toString() else document.form
@@ -688,6 +689,28 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
                 detail = data.toString()))
             dao.synced(workspace.scope, System.currentTimeMillis())
         }
+    }
+
+    private suspend fun syncPostedSaleStock(workspace: Workspace, task: Outbox): Boolean {
+        val note = "فروش در سرور قطعی شد؛ به‌روزرسانی موجودی هنوز تأیید نشده است."
+        val response = try {
+            api.authorized(workspace.origin, workspace.user, "/api/db/recalculate-stocks", workspace.store, method = "POST")
+        } catch (_: IOException) {
+            temporary(task, note)
+            return false
+        } catch (_: ApiFailure) {
+            temporary(task, note)
+            return false
+        }
+        if (response.success && response.store == workspace.store && response.json.optBoolean("success") &&
+            response.json.optJSONArray("data") != null) return true
+        when (response.code) {
+            401 -> review(task, "AUTH", note)
+            403 -> review(task, "PERMISSION", note)
+            404 -> review(task, "BACKEND", note)
+            else -> temporary(task, note)
+        }
+        return false
     }
 
     suspend fun retry(scope: String, id: String) = db.withTransaction {
