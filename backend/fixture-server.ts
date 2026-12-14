@@ -17,21 +17,24 @@ if (process.env.TARAZ_FIXTURE !== '1' || existsSync('data.json')) {
   throw new Error('Use TARAZ_FIXTURE=1 in a fresh fixture directory without data.json.');
 }
 process.env.TARAZ_MOBILE_STORE_MEMBERS = JSON.stringify({
-  'integration-user': ['default'], 'fixture-viewer': ['default'], 'fixture-seller': ['default'],
+  'integration-user': ['default'], 'fixture-viewer': ['default'], 'fixture-seller': ['default'], 'fixture-products': ['default'],
 });
 writeFileSync('data.json', JSON.stringify({
   users: [{ id: 'integration-user', username: 'fixture', password: 'fixture', role: 'admin', isActive: true },
     { id: 'fixture-viewer', username: 'fixture-viewer', password: 'fixture', role: 'viewer', isActive: true,
       customPermissionsEnabled: true, allowedTabs: ['received_checks_page'] },
     { id: 'fixture-seller', username: 'fixture-seller', password: 'fixture', role: 'cashier', isActive: true,
-      customPermissionsEnabled: true, allowedTabs: ['create_sale', 'products', 'person_profile'] }],
+      customPermissionsEnabled: true, allowedTabs: ['create_sale', 'products', 'person_profile'] },
+    { id: 'fixture-products', username: 'fixture-products', password: 'fixture', role: 'warehouseman', isActive: true,
+      customPermissionsEnabled: true, allowedTabs: ['products'] }],
   company_profile: { storeName: 'کسب‌وکار آزمایشی', currency: 'تومان' },
   financial_years: [{ id: 'y', status: 'open', startDate: '2026-01-01', endDate: '2026-12-31' }],
   cashboxes: [{ id: 'cash', name: 'صندوق آزمایشی', balance: 500, accountingCode: '110101' }],
   accounts: [{ id: 'bank', name: 'بانک آزمایشی', bankName: 'بانک آزمایشی', balance: 500, accountingCode: '110201' }],
   warehouses: [{ id: 'w1', name: 'انبار آزمایشی', isActive: true }],
-  products: [{ id: 'k1', name: 'کالای آزمایشی', barcode: '6200000', unit: 'عدد', secondaryUnit: 'کارتن',
-    unitRatio: 24, unitRatioDirection: 'secondary_to_main', price: 2500, salePrice: 2500 }],
+  products: [{ id: 'k1', name: 'کالای آزمایشی', code: 'FIX-001', barcode: '6200000', unit: 'عدد', secondaryUnit: 'کارتن',
+    unitRatio: 24, unitRatioDirection: 'secondary_to_main', price: 2500, salePrice: 2500, initialStock: 100, warehouseId: 'w1' }],
+  warehouse_stocks: [{ id: 'k1_w1', productId: 'k1', warehouseId: 'w1', physicalStock: 100, availableStock: 100, reservedStock: 0 }],
   person_roles: [{ id: 'customer', name: 'مشتری', code: '10' }],
   person_groups: [],
   received_checks: [
@@ -70,6 +73,10 @@ app.get('/fixture-state', (_req, res) => {
     receipts: state.receipt_transactions?.length || 0,
     invoices: state.sales_invoices?.length || 0,
     invoiceStatus: state.sales_invoices?.[0]?.status,
+    postedSales: (state.sales_invoices || []).filter((row: any) => row.status === 'final').map((row: any) => ({
+      id: row.id, totalAmount: row.totalAmount, assignedJournal: (state.accounting_documents || [])
+        .some((doc: any) => doc.sourceId === row.id && doc.sourceType === 'invoice_sale' && doc.status === 'approved'),
+    })),
     stockRows: state.warehouse_stocks?.length || 0,
     nonzeroStockRows: stockBalances.length,
     accountingDocuments: state.accounting_documents?.length || 0,

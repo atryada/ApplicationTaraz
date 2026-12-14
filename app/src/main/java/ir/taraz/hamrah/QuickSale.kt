@@ -124,7 +124,7 @@ internal fun SaleProductPicker(
         if (changed !== current) update(changed)
     }
     if (creating) {
-        QuickProductDialog(m, work, onClose = { creating = false }) { reference ->
+        QuickProductDialog(m, work, forInvoice = true, onClose = { creating = false }) { reference ->
             add(reference)
             query = reference.name
             creating = false
@@ -238,13 +238,13 @@ private fun SaleCatalogRow(product: SaleCatalogItem, currency: String, lines: Li
     val colors = MaterialTheme.colorScheme
     val selected = lines.isNotEmpty()
     OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(
-        containerColor = if (selected) colors.primaryContainer else colors.surface
+        containerColor = if (selected) colors.secondaryContainer else colors.surface
     )) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(product.reference.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (selected) Text("✓ در فاکتور", color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelMedium)
+                if (selected) Text("✓ در فاکتور", color = colors.onSecondaryContainer, style = MaterialTheme.typography.labelMedium)
             }
             val identifiers = listOfNotNull(product.code.takeIf(String::isNotBlank)?.let { "کد: ${it.fa()}" },
                 product.barcode.takeIf(String::isNotBlank)?.let { "بارکد: ${it.fa()}" })
@@ -293,7 +293,59 @@ internal fun SaleQuantityControls(quantity: String, unit: String, canIncrease: B
 }
 
 @Composable
-private fun QuickProductDialog(m: TarazModel, work: Workspace, onClose: () -> Unit, onCreated: (Reference) -> Unit) {
+internal fun ProductDirectory(m: TarazModel, work: Workspace, refs: List<Reference>, modifier: Modifier) {
+    var query by rememberSaveable(work.scope) { mutableStateOf("") }
+    var creating by rememberSaveable(work.scope) { mutableStateOf(false) }
+    val catalog = remember(refs) { refs.filter { it.kind == "products" }.map(::SaleCatalogItem).sortedBy { it.reference.name } }
+    val filtered = remember(query, catalog) {
+        val terms = query.trim().split(Regex("\\s+")).map(String::searchKey).filter(String::isNotEmpty)
+        catalog.filter { product -> terms.all { term -> product.keys.any { term in it } } }
+    }
+    Column(modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 12.dp), singleLine = true,
+            label = { Text("نام، کد یا بارکد کالا") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            trailingIcon = if (query.isBlank()) null else {
+                { IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Clear, "پاک کردن جستجو") } }
+            }, shape = MaterialTheme.shapes.medium)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("${filtered.size.toString().fa()} کالا", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            TextButton(onClick = { m.run { m.repo.refreshSaleCatalog(work); m.note = "فهرست کالاها به‌روز شد." } },
+                enabled = !m.busy) { Text("به‌روزرسانی فهرست") }
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (filtered.isEmpty()) item {
+                Notice(if (query.isBlank()) "هنوز کالایی در فهرست نیست." else "کالایی با این مشخصات پیدا نشد.")
+            }
+            items(filtered, key = { it.reference.id }) { product ->
+                Panel {
+                    SectionTitle(product.reference.name)
+                    val identifiers = listOfNotNull(product.code.takeIf(String::isNotBlank)?.let { "کد: ${it.fa()}" },
+                        product.barcode.takeIf(String::isNotBlank)?.let { "بارکد: ${it.fa()}" })
+                    if (identifiers.isNotEmpty()) Text(identifiers.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+                    for (unit in product.units) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("${if (unit.main) "واحد اصلی" else "واحد فرعی"}: ${unit.name}", Modifier.weight(1f))
+                            if (unit.price != null) Text("${unit.price.money()} ${work.currency}".trimEnd(),
+                                style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+        if (work.permits("canManageProducts")) {
+            Action("ثبت کالای جدید", m.busy) { creating = true }
+            Spacer(Modifier.height(2.dp))
+        }
+    }
+    if (creating) QuickProductDialog(m, work, forInvoice = false, onClose = { creating = false }) {
+        query = it.name
+        creating = false
+        m.note = "کالا در تراز ثبت شد."
+    }
+}
+
+@Composable
+private fun QuickProductDialog(m: TarazModel, work: Workspace, forInvoice: Boolean, onClose: () -> Unit, onCreated: (Reference) -> Unit) {
     val id = rememberSaveable { "p-mobile-" + operationId() }
     var name by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
@@ -308,7 +360,8 @@ private fun QuickProductDialog(m: TarazModel, work: Workspace, onClose: () -> Un
                 Field("کد کالا", code, { code = it })
                 Field("بارکد (اختیاری)", barcode, { barcode = it }, ltr = true)
                 Field("واحد", unit, { unit = it })
-                Field("قیمت فروش (${work.currency})", price, { price = it }, KeyboardType.Decimal, ltr = true)
+                Field(if (work.currency.isBlank()) "قیمت فروش" else "قیمت فروش (${work.currency})",
+                    price, { price = it }, KeyboardType.Decimal, ltr = true)
                 if (m.note.isNotBlank()) Notice(m.note, error = true)
             }
         },
@@ -319,7 +372,8 @@ private fun QuickProductDialog(m: TarazModel, work: Workspace, onClose: () -> Un
                     val body = obj("id" to id, "name" to name.trim(), "code" to code.trim().ascii(),
                         "barcode" to barcode.trim().ascii(), "unit" to unit.trim(), "salePrice" to value)
                     pending = OperationConfirmation("تأیید ثبت کالا",
-                        "کالا با موجودی اولیهٔ صفر در تراز ثبت و سپس به پیش‌نویس افزوده می‌شود. اتصال به سرور لازم است.",
+                        if (forInvoice) "کالا با موجودی اولیهٔ صفر در تراز ثبت و سپس به فاکتور افزوده می‌شود. اتصال به سرور لازم است."
+                        else "کالا با موجودی اولیهٔ صفر در تراز ثبت می‌شود. اتصال به سرور لازم است.",
                         "تأیید ثبت کالا در تراز", listOf("نام" to name, "کد" to code, "واحد" to unit,
                             "قیمت فروش" to "${price.money()} ${work.currency}")) {
                         m.run { onCreated(m.repo.createSaleProduct(work, body)) }

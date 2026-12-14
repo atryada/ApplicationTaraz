@@ -47,9 +47,9 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
     private val catalogLock = Mutex()
 
     suspend fun refreshSaleCatalog(work: Workspace): Unit = catalogLock.withLock {
-        if (!work.permits("canCreateSaleInvoice")) return@withLock
+        if (!work.permits("canCreateSaleInvoice") && !work.permits("canManageProducts")) return@withLock
         val products = mutableListOf<Reference>()
-        if (work.snapshotVersion == LEGACY_SALE) {
+        if (work.snapshotVersion == LEGACY_SALE || !work.permits("canCreateSaleInvoice")) {
             products += legacyProducts(work.origin, work.user, work.store, work.scope)
         } else {
             val cursors = mutableSetOf<String>()
@@ -80,8 +80,8 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
     }
 
     suspend fun createSaleProduct(work: Workspace, data: JSONObject): Reference = catalogLock.withLock {
-        require(work.permits("canCreateSaleInvoice") && work.permits("canManageProducts")) { "مجوز ثبت کالا در دسترس نیست." }
-        val legacy = work.snapshotVersion == LEGACY_SALE
+        require(work.permits("canManageProducts")) { "مجوز ثبت کالا در دسترس نیست." }
+        val legacy = work.snapshotVersion == LEGACY_SALE || !work.permits("canCreateSaleInvoice")
         val path = if (legacy) LEGACY_PRODUCTS else "/api/v2/mobile/products"
         val body = if (legacy) JSONObject(data.toString()).put("type", "product").put("stock", 0)
             .put("initialStock", 0).put("isActive", true).put("price", data.get("salePrice")) else data
@@ -89,7 +89,7 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         if (legacy) {
             val access = api.authorized(work.origin, work.user, "/api/v1/mobile/auth/my-permissions", work.store)
                 .requireSuccess().getJSONObject("permissions")
-            require(access.optBoolean("canManageProducts") && access.optBoolean("canCreateSaleInvoice")) {
+            require(access.optBoolean("canManageProducts")) {
                 "مجوز ثبت کالا در دسترس نیست."
             }
         }
@@ -338,6 +338,26 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         return true
     }
 
+    private suspend fun isAdmin(origin: String, user: String, store: String): Boolean {
+        val response = api.authorized(origin, user, "/api/auth/me", store)
+        if (response.code == 404 || response.isHtml) return false
+        val account = response.requireSuccess().optJSONObject("user")
+        require(account != null && account.string("id") == user) { "هویت حساب ثبت‌کننده تأیید نشد." }
+        return account.string("role") == "admin" && account.optBoolean("isActive", true)
+    }
+
+    suspend fun refreshSalePostingAccess(work: Workspace) {
+        if (!work.permits("canCreateSaleInvoice")) return
+        val allowed = isAdmin(work.origin, work.user, work.store)
+        db.withTransaction {
+            val current = dao.workspace(work.scope) ?: return@withTransaction
+            val permissions = JSONObject(current.permissions)
+            if (permissions.optBoolean("canPostSale") != allowed) {
+                dao.workspace(current.copy(permissions = permissions.put("canPostSale", allowed).toString()))
+            }
+        }
+    }
+
     suspend fun prepare(origin: String, user: String, store: String, name: String, progress: (String) -> Unit): Workspace {
         val scope = scopeKey(origin, user, store)
         val old = dao.workspace(scope)
@@ -345,6 +365,7 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         require(status.string("database") == "available") { "پایگاه داده در دسترس نیست." }
         val permissions = api.authorized(origin, user, "/api/v1/mobile/auth/my-permissions", store)
             .requireSuccess().getJSONObject("permissions")
+        permissions.put("canPostSale", permissions.optBoolean("canCreateSaleInvoice") && isAdmin(origin, user, store))
         val rows = mutableListOf<Reference>()
         val wantsReceipts = permissions.optBoolean("canCreateReceiveReceipt") || permissions.optBoolean("canCreatePayReceipt")
         val bootstrap = if (wantsReceipts) {
@@ -362,10 +383,15 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         }
         val invoices = permissions.optBoolean("canCreateSaleInvoice") || permissions.optBoolean("canCreatePurchaseInvoice")
         val people = permissions.optBoolean("canManagePersons")
+        val separateProducts = !permissions.optBoolean("canCreateSaleInvoice") && permissions.optBoolean("canManageProducts")
+        if (separateProducts) {
+            rows += legacyProducts(origin, user, store, scope)
+        }
         val kinds = buildList {
             if (bootstrap == null && (invoices || people)) add("persons")
             if (invoices || people) add("profile")
-            if (invoices) addAll(listOf("products", "warehouses"))
+            if (invoices && !separateProducts) add("products")
+            if (invoices) add("warehouses")
             if (people) addAll(listOf("person_roles", "person_groups"))
         }
         var snapshot = ""
@@ -444,6 +470,7 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         if (invoices && notice.isNotEmpty() && snapshot != LEGACY_SALE) {
             permissions.put("canCreateSaleInvoice", false)
             permissions.put("canCreatePurchaseInvoice", false)
+            permissions.put("canPostSale", false)
         }
         val workspace = Workspace(scope, origin, user, store, bootstrap?.string("storeName")?.ifBlank { name } ?: name,
             currency, permissions.toString(), bootstrap?.getJSONArray("financialYears")?.toString()
@@ -454,7 +481,7 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             dao.references(rows)
             dao.workspace(workspace.copy(lastSync = dao.workspace(scope)?.lastSync ?: 0))
             dao.review(scope, "PERMISSION").forEach { task ->
-                val permission = permission(task.kind, JSONObject(task.template).string("type"))
+                val permission = if (task.path == POST_SALE) "canPostSale" else permission(task.kind, JSONObject(task.template).string("type"))
                 if (workspace.permits(permission)) dao.outbox(task.copy(state = "QUEUED", nextAttempt = 0, problem = "", reason = ""))
             }
             dao.review(scope, "AUTH").forEach { task ->
@@ -489,36 +516,44 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
     }
 
     suspend fun enqueue(workspace: Workspace, id: String, kind: String, form: JSONObject, data: JSONObject,
-        supersedes: String? = null): String {
+        supersedes: String? = null, postSale: Boolean = false): String {
         val scope = workspace.scope
         val operation = operationId()
         db.withTransaction {
             check(active.value == scope) { "کسب‌وکار فعال تغییر کرده است." }
-            require(dao.workspace(scope)?.permits(permission(kind, data.string("type"))) == true) { "مجوز فرم در دسترس نیست." }
+            val current = requireNotNull(dao.workspace(scope))
+            require(current.permits(permission(kind, data.string("type")))) { "مجوز فرم در دسترس نیست." }
             val old = dao.document(scope, id)
+            require(old == null || JSONObject(old.form).string("serverStatus") != "final") { "فاکتور قطعی قابل ویرایش نیست." }
             val previous = dao.latest(scope, id)
             require(previous == null || kind == "invoice" && previous.state == "ACK") {
                 "ارسال قبلی این سند باید تعیین تکلیف شود."
             }
             val dependency = data.string("personId").takeIf { it.startsWith("local:") }?.removePrefix("local:")
             if (dependency != null) require(dao.document(scope, dependency)?.kind == "person") { "شخص محلی یافت نشد." }
-            val legacySale = kind == "invoice" && workspace.snapshotVersion == LEGACY_SALE
+            if (postSale) require(kind == "invoice" && data.string("type") == "sale" && current.permits("canPostSale")) {
+                "ثبت قطعی فقط برای مدیر مجاز است."
+            }
+            val legacySale = !postSale && kind == "invoice" && workspace.snapshotVersion == LEGACY_SALE
             if (legacySale) require(old?.remoteId == null && data.string("type") == "sale") {
                 "این سرور از ویرایش پیش‌نویس ارسال‌شده پشتیبانی نمی‌کند."
             }
             val path = when (kind) {
                 "person" -> "/api/persons/record"
                 "receipt" -> "/api/receipts"
-                else -> if (legacySale) LEGACY_DRAFTS else if (old?.remoteId == null) DRAFTS else {
+                else -> if (postSale) POST_SALE else if (legacySale) LEGACY_DRAFTS else if (old?.remoteId == null) DRAFTS else {
                     val idPath = (workspace.origin + DRAFTS).toHttpUrl().newBuilder().addPathSegment(old.remoteId).build().encodedPath
                     idPath
                 }
             }
-            val method = if (kind == "invoice" && old?.remoteId != null) "PATCH" else "POST"
+            val method = if (!postSale && kind == "invoice" && old?.remoteId != null) "PATCH" else "POST"
             if (method == "PATCH") data.put("version", requireNotNull(old?.version))
             if (kind != "person") data.put("operationId", operation)
-            val payload = if (legacySale) legacySaleDraft(data, operation, workspace,
-                dao.references(scope).first().filter { it.kind == "products" }) else data
+            val payload = when {
+                postSale -> finalSaleBody(data, operation, workspace, old)
+                legacySale -> legacySaleDraft(data, operation, workspace, dao.references(scope).first().filter { it.kind == "products" })
+                else -> data
+            }
             val now = System.currentTimeMillis()
             if (supersedes != null) {
                 val rejected = requireNotNull(dao.operation(scope, supersedes))
@@ -569,14 +604,26 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             val ready = dao.ready(scope, now) ?: return@withTransaction null
             val wire = ready.wire ?: JSONObject(ready.template).apply {
                 val person = requireNotNull(dao.document(scope, requireNotNull(ready.dependsOn))?.remoteId)
-                put("personId", person)
-                if (ready.path == LEGACY_DRAFTS) put("customerId", person)
+                if (ready.path == POST_SALE) getJSONObject("invoice").put("customerId", person)
+                else {
+                    put("personId", person)
+                    if (ready.path == LEGACY_DRAFTS) put("customerId", person)
+                }
             }.toString()
             ready.copy(wire = wire, state = "SENDING", attempts = ready.attempts + 1,
                 lease = now + 90_000).also { dao.outbox(it) }
         } ?: return@withLock dao.nextSend(scope)?.let { (it - now).coerceAtLeast(1L) } ?: -1L
 
         val response = try {
+            if (task.path == POST_SALE) {
+                val admin = isAdmin(workspace.origin, workspace.user, workspace.store)
+                val access = if (admin) api.authorized(workspace.origin, workspace.user,
+                    "/api/v1/mobile/auth/my-permissions", workspace.store).requireSuccess().getJSONObject("permissions") else null
+                if (access?.optBoolean("canCreateSaleInvoice") != true) {
+                    review(task, "PERMISSION", "ثبت قطعی فقط برای مدیر دارای مجوز فروش مجاز است.")
+                    return@withLock 0L
+                }
+            }
             api.authorized(workspace.origin, workspace.user, task.path, workspace.store, task.method, task.wire, task.id)
         } catch (e: CancellationException) {
             throw e
@@ -584,7 +631,12 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             temporary(task, "پاسخ دریافت نشد. همان درخواست دوباره فرستاده می‌شود.")
             return@withLock 0L
         } catch (e: ApiFailure) {
-            temporary(task, e.message ?: "سرویس تمدید نشست پاسخ نداد.")
+            if (task.path == POST_SALE && e.code in listOf(401, 403)) {
+                review(task, if (e.code == 401) "AUTH" else "PERMISSION", e.message ?: "هویت مدیر تأیید نشد.")
+            } else temporary(task, e.message ?: "سرویس تمدید نشست پاسخ نداد.")
+            return@withLock 0L
+        } catch (_: IllegalArgumentException) {
+            review(task, "UNKNOWN", "هویت حساب ثبت‌کننده تأیید نشد.")
             return@withLock 0L
         }
         when {
@@ -595,7 +647,7 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             response.code == 409 && response.json.string("code") == DUPLICATE && task.kind == "person" ->
                 review(task, DUPLICATE, response.message(), response.json.optJSONObject("review")?.toString().orEmpty())
             response.code == 409 -> review(task, "CONFLICT", response.message(), response.json.toString())
-            response.code == 404 && task.kind == "invoice" -> review(task, "BACKEND", "مسیر پیش‌نویس در سرور در دسترس نیست.")
+            response.code == 404 && task.kind == "invoice" -> review(task, "BACKEND", "مسیر ثبت فاکتور در سرور در دسترس نیست.")
             response.code in listOf(400, 422) -> review(task, "VALIDATION", response.message())
             else -> review(task, "UNKNOWN", response.message())
         }
@@ -612,7 +664,8 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
     }
 
     private suspend fun confirm(workspace: Workspace, task: Outbox, response: ApiReply) {
-        val data = if (task.kind == "person") response.json else response.json.optJSONObject("data") ?: JSONObject()
+        val posted = task.path == POST_SALE
+        val data = if (task.kind == "person" || posted) response.json else response.json.optJSONObject("data") ?: JSONObject()
         val id = data.string("id")
         val number = data.string(when (task.kind) {
             "person" -> "personCode"
@@ -621,14 +674,16 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         })
         val version = data.optInt("version", if (task.path == LEGACY_DRAFTS) 1 else -1)
         if (response.code !in listOf(200, 201) || response.ack != task.id || id.isBlank() || number.isBlank() ||
-            task.kind == "invoice" && (data.string("status") != "draft" || version < 1)
+            task.kind == "invoice" && (data.string("status") != (if (posted) "final" else "draft") || version < 1) ||
+            posted && (response.store != workspace.store || data.string("postingId") != task.id || data.optBoolean("isDraft", true))
         ) {
             review(task, "UNKNOWN", "پاسخ، نتیجهٔ ثبت را تأیید نکرد. همین عملیات را دوباره بررسی کنید.")
             return
         }
         db.withTransaction {
             val document = requireNotNull(dao.document(task.scope, task.localId))
-            dao.document(document.copy(remoteId = id, number = number, version = version.takeIf { it > 0 }))
+            val form = if (posted) JSONObject(document.form).put("serverStatus", "final").toString() else document.form
+            dao.document(document.copy(remoteId = id, number = number, version = version.takeIf { it > 0 }, form = form))
             dao.outbox(task.copy(state = "ACK", lease = 0, reason = "", problem = "",
                 detail = data.toString()))
             dao.synced(workspace.scope, System.currentTimeMillis())
@@ -637,7 +692,9 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
 
     suspend fun retry(scope: String, id: String) = db.withTransaction {
         val task = requireNotNull(dao.operation(scope, id))
-        if (task.state == "QUEUED" || task.state == "REVIEW" && task.problem in listOf("UNKNOWN", "BACKEND")) {
+        val retryable = task.problem in listOf("UNKNOWN", "BACKEND") ||
+            task.path == POST_SALE && task.problem == "VALIDATION"
+        if (task.state == "QUEUED" || task.state == "REVIEW" && retryable) {
             dao.outbox(task.copy(state = "QUEUED", nextAttempt = 0, reason = "", problem = ""))
         }
     }.also { schedule(scope) }

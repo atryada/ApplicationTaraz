@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigDecimal
 import java.math.MathContext
+import java.math.RoundingMode
 
 internal fun JSONObject.isLegacyActive() = string("id").isNotBlank() && optBoolean("isActive", true) &&
     !optBoolean("isDeleted") && string("deletedAt").isBlank() && string("deleted_at").isBlank()
@@ -45,5 +46,25 @@ internal fun legacySaleDraft(data: JSONObject, operation: String, work: Workspac
         .put("status", "draft").put("isDraft", true).put("customerId", data.getString("personId"))
         .put("currency", work.currency).put("totalAmount", total).put("totalPrice", total)
         .put("items", JSONArray(items))
+}
+
+internal const val POST_SALE = "/api/sales/post"
+
+internal fun finalSaleBody(data: JSONObject, operation: String, work: Workspace, old: Document?): JSONObject {
+    val warehouse = data.getString("warehouseId")
+    val items = data.getJSONArray("items").objects().map { item ->
+        val gross = item.getString("quantity").toBigDecimal() * item.getString("unitPrice").toBigDecimal()
+        val net = gross * (BigDecimal.ONE - item.getString("discountPercent").toBigDecimal().movePointLeft(2))
+        val tax = net * item.getString("taxPercent").toBigDecimal().movePointLeft(2)
+        JSONObject(item.toString()).put("warehouseId", warehouse).put("tax", tax)
+            .put("totalPrice", (net + tax).setScale(6, RoundingMode.HALF_UP))
+    }
+    val total = items.fold(BigDecimal.ZERO) { sum, item -> sum + item.getString("totalPrice").toBigDecimal() }
+    val invoice = obj("id" to (old?.remoteId ?: operation), "postingId" to operation, "type" to "sale",
+        "version" to (old?.version ?: 1), "editing" to (old?.remoteId != null),
+        "customerId" to data.getString("personId"), "date" to data.getString("date"),
+        "warehouseId" to warehouse, "currency" to work.currency, "totalAmount" to total,
+        "items" to JSONArray(items))
+    return obj("invoice" to invoice, "settlement" to JSONObject())
 }
 

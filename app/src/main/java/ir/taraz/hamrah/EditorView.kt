@@ -23,6 +23,7 @@ internal fun EditorView(
     var validation by remember { mutableStateOf("") }
     val form = editor.fields
     val sale = editor.kind == "invoice" && form.string("type") == "sale"
+    val postSale = sale && work.permits("canPostSale")
     val saleLines = if (saleItems) form.optJSONArray("items").objects() else emptyList()
     val current = docs.firstOrNull { it.id == editor.id }
     val update = { fields: JSONObject -> validation = ""; m.update(work, fields) }
@@ -142,7 +143,7 @@ internal fun EditorView(
                 Action(when (editor.kind) {
                     "receipt" -> "مرور و ذخیرهٔ رسید"
                     "invoice" -> when {
-                        saleItems -> "بازبینی پیش‌نویس فروش"
+                        saleItems -> if (postSale) "بازبینی ثبت قطعی فروش" else "بازبینی پیش‌نویس فروش"
                         sale -> "ادامه به اقلام فاکتور"
                         else -> "ذخیره و قرار دادن در صف"
                     }
@@ -155,7 +156,7 @@ internal fun EditorView(
                             onSaleStepChange(true)
                         } else {
                             val body = validateAndSerialize(work, editor.id, editor.kind, form, refs)
-                            pending = editorConfirmation(work, editor, body, refs) { m.save(work, editor, body) }
+                            pending = editorConfirmation(work, editor, body, refs, postSale) { m.save(work, editor, body, postSale) }
                         }
                     }.onFailure { validation = it.message ?: "فرم معتبر نیست." }
                 }
@@ -180,7 +181,7 @@ private fun SaleHeaderSummary(form: JSONObject, refs: List<Reference>, onEdit: (
     }
 }
 
-private fun editorConfirmation(work: Workspace, editor: Editor, body: JSONObject, refs: List<Reference>,
+private fun editorConfirmation(work: Workspace, editor: Editor, body: JSONObject, refs: List<Reference>, postSale: Boolean,
     onConfirm: () -> Unit): OperationConfirmation {
     fun label(kind: String, id: String) = refs.firstOrNull { it.kind == kind && it.id == id }?.name ?: id
     val business = "کسب‌وکار" to work.name
@@ -207,9 +208,12 @@ private fun editorConfirmation(work: Workspace, editor: Editor, body: JSONObject
                 "تلفن" to body.string("phone").fa(), "ایمیل" to body.string("email")), onConfirm)
         else -> {
             val type = if (body.string("type") == "sale") "فروش" else "خرید"
-            OperationConfirmation("تأیید پیش‌نویس فاکتور $type",
-                "با تأیید شما، این نسخهٔ پیش‌نویس در صف ارسال به تراز قرار می‌گیرد.",
-                "تأیید ارسال پیش‌نویس", listOf(business, party, date,
+            val total = if (postSale) finalSaleBody(body, "", work, null).getJSONObject("invoice").string("totalAmount") else ""
+            OperationConfirmation(if (postSale) "تأیید ثبت قطعی فاکتور فروش" else "تأیید پیش‌نویس فاکتور $type",
+                if (postSale) "فروش به‌صورت نسیه ثبت می‌شود. ثبت قطعی روی موجودی و حساب مشتری اثر می‌گذارد و رسید دریافت صادر نمی‌کند."
+                else "با تأیید شما، این نسخهٔ پیش‌نویس در صف ارسال به تراز قرار می‌گیرد.",
+                if (postSale) "تأیید ثبت قطعی" else "تأیید ارسال پیش‌نویس",
+                listOf("مبلغ فاکتور" to if (postSale) "${total.money()} ${work.currency}" else "", business, party, date,
                     "انبار" to label("warehouses", body.string("warehouseId")),
                     "تعداد ردیف کالا" to (body.optJSONArray("items")?.length() ?: 0).toString().fa()), onConfirm)
         }

@@ -214,10 +214,10 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
         go(if (editor != null) "editor" else backScreen)
     }
 
-    internal fun save(work: Workspace, current: Editor, data: JSONObject) = run {
+    internal fun save(work: Workspace, current: Editor, data: JSONObject, postSale: Boolean = false) = run {
         val form = JSONObject(current.fields.toString())
         if (current.kind == "person") form.put("name", data.getString("name"))
-        writes.withLock { repo.enqueue(work, current.id, current.kind, form, data, current.supersedes) }
+        writes.withLock { repo.enqueue(work, current.id, current.kind, form, data, current.supersedes, postSale) }
         val parent = returnTo
         closeEditor()
         if (parent != null) update(work, JSONObject(parent.fields.toString()).put("personId", "local:${current.id}"))

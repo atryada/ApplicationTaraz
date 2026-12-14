@@ -82,6 +82,16 @@ private fun TarazScreen(m: TarazModel) {
                     // Retain the last complete local catalog when the server is unavailable.
                 }
             }
+            LaunchedEffect(workspace?.scope) {
+                val work = workspace ?: return@LaunchedEffect
+                try {
+                    m.repo.refreshSalePostingAccess(work)
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    // The queued operation verifies the current role before sending.
+                }
+            }
             if (workspace != null) Content(m, workspace, refs, docs, queue)
             else Surface(Modifier.fillMaxSize()) {}
         }
@@ -103,7 +113,7 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
     }
     BackHandler(m.screen != "home" && !(work == null && m.screen == "connect")) { back() }
     val titles = mapOf("connect" to "اتصال به تراز", "login" to "ورود به حساب تراز", "stores" to "انتخاب کسب‌وکار",
-        "queue" to "اتصال و صف ارسال", "invoices" to "پیش‌نویس فاکتور", "people" to "فهرست اشخاص",
+        "queue" to "اتصال و صف ارسال", "invoices" to "فاکتورها", "people" to "فهرست اشخاص", "products" to "کالاها",
         "updates" to "به‌روزرسانی", "checks" to "چک‌های دریافتنی و پرداختنی")
     val title = if (m.screen == "editor") m.editor?.let { editorLabel(it) }.orEmpty()
         else titles[m.screen] ?: "تراز همراه"
@@ -146,6 +156,8 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                 PeopleDirectory(m, work, withLocalPeople(work, refs, docs).filter { it.kind == "persons" }, body)
             } else if (m.screen == "checks" && work != null) {
                 ChecksScreen(m, work, body)
+            } else if (m.screen == "products" && work != null) {
+                ProductDirectory(m, work, refs, body)
             } else key(m.screen) {
                 Column(body.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -269,7 +281,8 @@ internal fun Notice(message: String, modifier: Modifier = Modifier, error: Boole
 @Composable
 private fun Invoices(m: TarazModel, work: Workspace, docs: List<Document>, queue: List<Outbox>) {
     Panel {
-        Action("پیش‌نویس فروش جدید", m.busy || !work.permits("canCreateSaleInvoice")) { m.begin(work, "invoice", "sale") }
+        Action(if (work.permits("canPostSale")) "فاکتور فروش جدید" else "پیش‌نویس فروش جدید",
+            m.busy || !work.permits("canCreateSaleInvoice")) { m.begin(work, "invoice", "sale") }
         Action("پیش‌نویس خرید جدید", m.busy || !work.permits("canCreatePurchaseInvoice"), secondary = true) {
             m.begin(work, "invoice", "purchase")
         }
@@ -279,12 +292,19 @@ private fun Invoices(m: TarazModel, work: Workspace, docs: List<Document>, queue
     invoices.forEach { doc ->
         val form = JSONObject(doc.form)
         val current = queue.firstOrNull { it.localId == doc.id }
-        val display = if (form.string("type") == "sale") "پیش‌نویس فروش" else "پیش‌نویس خرید"
+        val final = form.string("serverStatus") == "final"
+        val display = when {
+            final -> "فروش قطعی"
+            current?.path == POST_SALE -> "فروش در انتظار ثبت قطعی"
+            form.string("type") == "sale" -> "پیش‌نویس فروش"
+            else -> "پیش‌نویس خرید"
+        }
         Panel {
             SectionTitle(display + " · " + (doc.number ?: doc.id.take(8)).fa())
             Text(form.string("date"), style = MaterialTheme.typography.bodyMedium)
             QueueState(current?.state, current?.let { stateLabel(it.state) } ?: "فرم روی گوشی")
-            if (current == null || current.state == "ACK") TextButton(
+            if (final) Text("ثبت قطعی در سرور تأیید شد")
+            else if (current == null || current.state == "ACK") TextButton(
                 onClick = { m.begin(work, "invoice", form.string("type"), doc) },
                 enabled = !m.busy && work.permits(permission("invoice", form.string("type")))
             ) { Text("باز کردن") }
@@ -384,7 +404,11 @@ private fun Queue(m: TarazModel, work: Workspace, docs: List<Document>, queue: L
             QueueState(state, stateLabel(state))
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (task.state == "ACK" && task.reason.isBlank()) Text(
-                    if (task.kind == "invoice") "پیش‌نویس روی سرور ذخیره شد" else "ثبت در سرور تأیید شد")
+                    when {
+                        task.path == POST_SALE -> "ثبت قطعی فاکتور در سرور تأیید شد"
+                        task.kind == "invoice" -> "پیش‌نویس روی سرور ذخیره شد"
+                        else -> "ثبت در سرور تأیید شد"
+                    })
                 if (waiting) Text(if (parentReview) "پروندهٔ شخص وابسته نیازمند بررسی است." else "در انتظار شناسهٔ شخص از سرور")
                 if (task.reason.isNotBlank()) Text(task.reason)
                 task.supersedes?.let { Text("اصلاح عملیات ${it.take(8).fa()}") }
@@ -393,8 +417,12 @@ private fun Queue(m: TarazModel, work: Workspace, docs: List<Document>, queue: L
                     "PERMISSION" -> TextButton({ pending = reloadConfirmation(m, work) }, enabled = !m.busy) { Text("بررسی دوبارهٔ مجوزها") }
                     DUPLICATE -> TextButton({ duplicate = task }, enabled = !m.busy) { Text("بررسی موارد مشابه") }
                     "CONFLICT" -> TextButton({ conflict = task }) { Text("مشاهدهٔ تعارض") }
-                    "VALIDATION" -> if (task.kind == "receipt" && doc != null && task.state == "REVIEW") {
-                        TextButton({ m.correctReceipt(doc, task) }, enabled = !m.busy) { Text("اصلاح رسید") }
+                    "VALIDATION" -> if (task.state == "REVIEW") {
+                        if (task.kind == "receipt" && doc != null) {
+                            TextButton({ m.correctReceipt(doc, task) }, enabled = !m.busy) { Text("اصلاح رسید") }
+                        } else if (task.path == POST_SALE) {
+                            TextButton(::confirmRetry, enabled = !m.busy) { Text("تلاش دوباره پس از رفع خطا") }
+                        }
                     }
                     "BACKEND", "UNKNOWN" -> TextButton(::confirmRetry, enabled = !m.busy) { Text("بررسی دوبارهٔ همین عملیات") }
                     "" -> if (task.state == "QUEUED" && !waiting) {
@@ -459,7 +487,7 @@ private fun QueueState(state: String?, label: String) {
     val colors = MaterialTheme.colorScheme
     when (state) {
         "REVIEW" -> StatusPill(label, colors.errorContainer, colors.onErrorContainer)
-        "ACK" -> StatusPill(label, colors.primaryContainer, colors.onPrimaryContainer)
+        "ACK" -> StatusPill(label, colors.secondaryContainer, colors.onSecondaryContainer)
         "SENDING" -> StatusPill(label, colors.secondaryContainer, colors.onSecondaryContainer)
         "QUEUED" -> StatusPill(label, colors.tertiaryContainer, colors.onTertiaryContainer)
         else -> StatusPill(label, colors.surfaceContainerHigh, colors.onSurfaceVariant)
@@ -476,7 +504,11 @@ private fun stateLabel(state: String) = when (state) {
 
 private fun documentLabel(task: Outbox) = when (task.kind) {
     "person" -> "شخص"
-    "invoice" -> if (JSONObject(task.template).string("type") == "purchase") "پیش‌نویس خرید" else "پیش‌نویس فروش"
+    "invoice" -> when {
+        task.path == POST_SALE -> "ثبت قطعی فروش"
+        JSONObject(task.template).string("type") == "purchase" -> "پیش‌نویس خرید"
+        else -> "پیش‌نویس فروش"
+    }
     else -> if (JSONObject(task.template).string("type") == "pay") "رسید پرداخت" else "رسید دریافت"
 }
 

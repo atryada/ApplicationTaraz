@@ -116,6 +116,7 @@ class RealRoutesTest {
         assertTrue(stores.getJSONArray("databases").objects().any { it.string("id") == "default" })
         val work = repo.prepare(origin, session.user, "default", "کسب‌وکار آزمایشی") {}
         repo.activate(work.scope)
+        assertTrue(work.permits("canPostSale"))
         if (work.snapshotVersion == LEGACY_SALE) {
             val seller = repo.api.acceptSession(origin, repo.api.login(origin, "fixture-seller", "fixture", ""))
             val saleOnly = repo.prepare(origin, seller.user, work.store, work.name) {}
@@ -230,6 +231,44 @@ class RealRoutesTest {
         assertEquals(2, changed.version)
         val stale = runCatching { repo.changeCheckStatus(work, CheckDirection.RECEIVED, check, "returned", "۱۴۰۵/۰۹/۱۶") }
         assertEquals(409, (stale.exceptionOrNull() as? ApiFailure)?.code)
+        val goods = repo.dao.references(work.scope).first().single { it.kind == "products" && it.id == "k1" }
+        val finalForm = addQuickSaleItem(obj("type" to "sale", "personId" to personRef,
+            "warehouseId" to "w1", "date" to "۱۴۰۵/۰۹/۱۵"), goods)
+        val finalId = repo.enqueue(work, draftLocal, "invoice", finalForm,
+            validateAndSerialize(work, draftLocal, "invoice", finalForm, localRefs), postSale = true)
+        repo.sendNext(work.scope)
+        val final = requireNotNull(repo.dao.operation(work.scope, finalId))
+        assertEquals(final.reason, "ACK", final.state)
+        val finalDoc = requireNotNull(repo.dao.document(work.scope, draftLocal))
+        assertEquals("final", JSONObject(finalDoc.form).string("serverStatus"))
+        assertEquals(2, finalDoc.version)
+        val replay = repo.api.authorized(origin, work.user, final.path, work.store, final.method, final.wire, final.id)
+        assertEquals(finalId, replay.ack)
+        val posted = repo.api.raw(origin, "/fixture-state").requireSuccess().getJSONArray("postedSales").objects().single()
+        assertEquals(finalDoc.remoteId, posted.string("id"))
+        assertEquals(2500, posted.getInt("totalAmount"))
+        assertTrue(posted.getBoolean("assignedJournal"))
+
+        val seller = repo.api.acceptSession(origin, repo.api.login(origin, "fixture-seller", "fixture", ""))
+        val sellerWork = repo.prepare(origin, seller.user, work.store, work.name) {}
+        assertTrue(sellerWork.permits("canCreateSaleInvoice"))
+        assertFalse(sellerWork.permits("canPostSale"))
+        repo.activate(sellerWork.scope)
+        val saleId = operationId()
+        val sellerForm = JSONObject(finalForm.toString()).put("personId", remotePerson)
+        val sellerData = validateAndSerialize(sellerWork, saleId, "invoice", sellerForm,
+            listOf(goods, contact))
+        assertTrue(runCatching { repo.enqueue(sellerWork, saleId, "invoice", sellerForm, sellerData, postSale = true) }.isFailure)
+
+        val productAccount = repo.api.acceptSession(origin, repo.api.login(origin, "fixture-products", "fixture", ""))
+        val productWork = repo.prepare(origin, productAccount.user, work.store, work.name) {}
+        assertTrue(productWork.permits("canManageProducts"))
+        assertFalse(productWork.permits("canCreateSaleInvoice"))
+        repo.refreshSaleCatalog(productWork)
+        assertTrue(repo.dao.references(productWork.scope).first().any { it.kind == "products" && it.id == "k1" })
+        val created = repo.createSaleProduct(productWork, obj("id" to ("p-mobile-" + operationId()), "name" to "کالای مستقل",
+            "code" to "CAT-ROOT", "unit" to "عدد", "salePrice" to 2500))
+        assertEquals("CAT-ROOT", created.data().string("code"))
         repo.db.close()
         context.deleteDatabase(name)
         Unit

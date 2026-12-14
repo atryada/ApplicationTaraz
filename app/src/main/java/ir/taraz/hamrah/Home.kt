@@ -30,11 +30,11 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun Home(m: TarazModel, work: Workspace, queue: List<Outbox>) {
     val colors = MaterialTheme.colorScheme
-    val accent = Color(0xFFD8EEAF)
-    val quiet = Color(0xFFD4E5DF)
+    val accent = Color(0xFF9DE4D9)
+    val quiet = Color(0xFFD7E2F3)
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge)
-        .background(Brush.linearGradient(listOf(Color(0xFF103C34), Color(0xFF176452))))) {
+        .background(Brush.linearGradient(listOf(Color(0xFF111F37), Color(0xFF233F63))))) {
         Canvas(Modifier.matchParentSize()) {
             val center = Offset(size.width * if (isRtl) .08f else .92f, size.height * .2f)
             for (scale in listOf(.44f, .60f, .76f)) {
@@ -66,7 +66,7 @@ internal fun Home(m: TarazModel, work: Workspace, queue: List<Outbox>) {
                 m.busy, work.permits("canCreatePayReceipt"), it) { m.begin(work, "receipt", "pay") }
         }
         val draft: @Composable (Modifier) -> Unit = {
-            OperationTile("پیش‌نویس فاکتور", Icons.Outlined.Create, colors.secondaryContainer, colors.onSecondaryContainer,
+            OperationTile("فاکتورها", Icons.Outlined.Create, colors.secondaryContainer, colors.onSecondaryContainer,
                 m.busy, true, it) { m.go("invoices") }
         }
         val person: @Composable (Modifier) -> Unit = {
@@ -90,6 +90,10 @@ internal fun Home(m: TarazModel, work: Workspace, queue: List<Outbox>) {
                 person(Modifier.fillMaxWidth())
             }
         }
+    }
+
+    if (work.permits("canManageProducts") || work.permits("canCreateSaleInvoice")) {
+        Action("کالاها", m.busy, secondary = true) { m.go("products") }
     }
 
     Action("چک‌های دریافتنی و پرداختنی", m.busy, secondary = true) { m.go("checks") }

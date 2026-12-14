@@ -20,35 +20,35 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private val light = lightColorScheme(
-    primary = Color(0xFF13594D), onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCEEE6), onPrimaryContainer = Color(0xFF154C41),
-    secondary = Color(0xFF515E79), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE7EBF7), onSecondaryContainer = Color(0xFF354360),
-    tertiary = Color(0xFF73571A), onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFFEBC3), onTertiaryContainer = Color(0xFF60480D),
+    primary = Color(0xFF25466D), onPrimary = Color.White,
+    primaryContainer = Color(0xFFDCE8F7), onPrimaryContainer = Color(0xFF173253),
+    secondary = Color(0xFF166356), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD9EFE8), onSecondaryContainer = Color(0xFF164C41),
+    tertiary = Color(0xFF77551D), onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFF9EBD0), onTertiaryContainer = Color(0xFF593C0C),
     error = Color(0xFF9C3540), onError = Color.White,
     errorContainer = Color(0xFFFFE4E5), onErrorContainer = Color(0xFF822936),
-    background = Color(0xFFF4F6F2), onBackground = Color(0xFF172D27),
-    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF172D27),
-    surfaceVariant = Color(0xFFE8EDE7), onSurfaceVariant = Color(0xFF4F6058),
-    surfaceContainer = Color(0xFFEFF3ED), surfaceContainerHigh = Color(0xFFE8EDE7),
-    outline = Color(0xFF73867B), outlineVariant = Color(0xFFCFDAD2)
+    background = Color(0xFFF4F6FA), onBackground = Color(0xFF192639),
+    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF192639),
+    surfaceVariant = Color(0xFFE8EDF4), onSurfaceVariant = Color(0xFF4D5C71),
+    surfaceContainer = Color(0xFFEFF3F8), surfaceContainerHigh = Color(0xFFE6ECF5),
+    outline = Color(0xFF65758B), outlineVariant = Color(0xFFCDD7E4)
 )
 
 private val dark = darkColorScheme(
-    primary = Color(0xFF9CDBCB), onPrimary = Color(0xFF103A31),
-    primaryContainer = Color(0xFF1E493E), onPrimaryContainer = Color(0xFFBDEBDD),
-    secondary = Color(0xFFBBC8E8), onSecondary = Color(0xFF242E47),
-    secondaryContainer = Color(0xFF343E55), onSecondaryContainer = Color(0xFFDCE5FE),
+    primary = Color(0xFFB2CFF4), onPrimary = Color(0xFF18304F),
+    primaryContainer = Color(0xFF294766), onPrimaryContainer = Color(0xFFDCE9FC),
+    secondary = Color(0xFF9EDBCB), onSecondary = Color(0xFF153C32),
+    secondaryContainer = Color(0xFF204A40), onSecondaryContainer = Color(0xFFC1EBDF),
     tertiary = Color(0xFFE9CB8B), onTertiary = Color(0xFF453107),
     tertiaryContainer = Color(0xFF4F3E1B), onTertiaryContainer = Color(0xFFF9E0A9),
     error = Color(0xFFFFB3BA), onError = Color(0xFF561722),
     errorContainer = Color(0xFF632D36), onErrorContainer = Color(0xFFFFD8DB),
-    background = Color(0xFF101A17), onBackground = Color(0xFFE3EBE6),
-    surface = Color(0xFF192521), onSurface = Color(0xFFE3EBE6),
-    surfaceVariant = Color(0xFF2E3D36), onSurfaceVariant = Color(0xFFB8C8BF),
-    surfaceContainer = Color(0xFF202D27), surfaceContainerHigh = Color(0xFF2B3832),
-    outline = Color(0xFF8A9B92), outlineVariant = Color(0xFF3D5046)
+    background = Color(0xFF111926), onBackground = Color(0xFFE4ECF8),
+    surface = Color(0xFF192435), onSurface = Color(0xFFE4ECF8),
+    surfaceVariant = Color(0xFF28374C), onSurfaceVariant = Color(0xFFBECADD),
+    surfaceContainer = Color(0xFF202C3E), surfaceContainerHigh = Color(0xFF28374C),
+    outline = Color(0xFF93A3BA), outlineVariant = Color(0xFF41516B)
 )
 
 private val vazirmatn = FontFamily(
@@ -86,8 +86,8 @@ internal fun TarazTheme(darkMode: Boolean = isSystemInDarkTheme(), content: @Com
         colorScheme = if (darkMode) dark else light,
         typography = typography,
         shapes = Shapes(
-            small = RoundedCornerShape(10.dp), medium = RoundedCornerShape(14.dp),
-            large = RoundedCornerShape(20.dp), extraLarge = RoundedCornerShape(26.dp)
+            small = RoundedCornerShape(8.dp), medium = RoundedCornerShape(12.dp),
+            large = RoundedCornerShape(16.dp), extraLarge = RoundedCornerShape(22.dp)
         ),
         content = content
     )
