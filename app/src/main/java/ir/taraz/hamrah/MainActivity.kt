@@ -114,7 +114,7 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
     BackHandler(m.screen != "home" && !(work == null && m.screen == "connect")) { back() }
     val titles = mapOf("connect" to "اتصال به تراز", "login" to "ورود به حساب تراز", "stores" to "انتخاب کسب‌وکار",
         "queue" to "اتصال و صف ارسال", "invoices" to "فاکتورها", "people" to "فهرست اشخاص", "products" to "کالاها",
-        "updates" to "به‌روزرسانی", "checks" to "چک‌های دریافتنی و پرداختنی")
+        "updates" to "به‌روزرسانی", "checks" to "چک‌های دریافتنی و پرداختنی", "stocktaking" to "انبارگردانی")
     val title = if (m.screen == "editor") m.editor?.let { editorLabel(it) }.orEmpty()
         else titles[m.screen] ?: "تراز همراه"
     val colors = MaterialTheme.colorScheme
@@ -158,6 +158,8 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                 ChecksScreen(m, work, body)
             } else if (m.screen == "products" && work != null) {
                 ProductDirectory(m, work, refs, body)
+            } else if (m.screen == "stocktaking" && work != null) {
+                StocktakingScreen(m, work, body)
             } else key(m.screen) {
                 Column(body.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {

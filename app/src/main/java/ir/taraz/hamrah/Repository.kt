@@ -338,12 +338,62 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         return true
     }
 
-    private suspend fun isAdmin(origin: String, user: String, store: String): Boolean {
+    private suspend fun currentAccount(origin: String, user: String, store: String): JSONObject? {
         val response = api.authorized(origin, user, "/api/auth/me", store)
-        if (response.code == 404 || response.isHtml) return false
+        if (response.code == 404 || response.isHtml) return null
         val account = response.requireSuccess().optJSONObject("user")
         require(account != null && account.string("id") == user) { "هویت حساب ثبت‌کننده تأیید نشد." }
+        return account
+    }
+
+    private suspend fun isAdmin(origin: String, user: String, store: String): Boolean {
+        val account = currentAccount(origin, user, store) ?: return false
         return account.string("role") == "admin" && account.optBoolean("isActive", true)
+    }
+
+    suspend fun loadStocktakes(work: Workspace): StocktakeDirectory {
+        val account = currentAccount(work.origin, work.user, work.store)
+        if (account == null || !account.canViewStocktakes()) throw ApiFailure(403, "مجوز مشاهدهٔ انبارگردانی را ندارید.")
+        val sessions = legacyCollection(work.origin, work.user, work.store, "stocktakings")
+            .filter { it.isLegacyActive() && it.string("status") in setOf("in_progress", "pending") }
+            .sortedByDescending { it.optLong("updatedAt") }
+        require(sessions.all { it.optJSONArray("items") != null }) { "اقلام کاربرگ از سرور کامل دریافت نشد." }
+        val warehouses = legacyCollection(work.origin, work.user, work.store, "warehouses")
+            .associate { it.string("id") to it.string("name") }
+        return StocktakeDirectory(sessions, warehouses, account.string("role") !in setOf("viewer", "guest", "customer"))
+    }
+
+    suspend fun stocktakeProducts(work: Workspace): List<JSONObject> =
+        legacyCollection(work.origin, work.user, work.store, "products")
+            .filter { it.isLegacyActive() && it.string("type") != "service" }
+
+    suspend fun stocktakeBalances(work: Workspace, warehouse: String): Map<String, java.math.BigDecimal> {
+        // Stock rows are keyed by both product and warehouse on the ERP.
+        return legacyCollection(work.origin, work.user, work.store, "warehouse_stocks")
+            .filter { it.string("warehouseId") == warehouse }
+            .associate { row ->
+                val physical = row.string("physicalStock").toBigDecimalOrNull()
+                    ?: ((row.string("availableStock").toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO) +
+                        (row.string("reservedStock").toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO))
+                row.string("productId") to physical
+            }
+    }
+
+    suspend fun writeStocktake(work: Workspace, session: JSONObject, apply: Boolean = false): JSONObject {
+        val version = session.optInt("version", 1)
+        val id = session.getString("id")
+        val url = (work.origin + "/api/stocktakings").toHttpUrl().newBuilder().addPathSegment(id)
+            .apply { if (apply) addPathSegment("apply") }.build()
+        val payload = if (apply) obj("version" to version, "createAccountingDoc" to true)
+            else JSONObject(session.toString()).put("version", version)
+        val reply = api.authorized(work.origin, work.user, url.encodedPath, work.store,
+            method = if (apply) "POST" else "PUT", data = payload.toString())
+        val body = reply.requireSuccess()
+        val saved = if (apply) body.getJSONObject("session") else body
+        require(reply.store == work.store && saved.string("id") == id && saved.optInt("version") == version + 1 &&
+            saved.optJSONArray("items") != null && if (apply) saved.string("status") == "applied"
+            else saved.string("status") in setOf("in_progress", "pending")) { "نتیجهٔ ثبت انبارگردانی تأیید نشد." }
+        return saved
     }
 
     suspend fun refreshSalePostingAccess(work: Workspace) {

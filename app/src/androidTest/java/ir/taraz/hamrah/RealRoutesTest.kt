@@ -14,6 +14,21 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RealRoutesTest {
     @Test
+    fun stocktakeKeepsLegacyCountsAndHonorsApprovedRound() {
+        val old = obj("countedStock" to 12, "countedUnits" to 12)
+        assertEquals("12", old.stocktakeCount(1))
+        val recounted = old.withStocktakeCount(2, 13.toBigDecimal(), approve = false)
+        assertEquals("12", recounted.stocktakeCount(1))
+        assertEquals("13", recounted.string("countedStock"))
+        val approved = recounted.withStocktakeCount(1, 0.toBigDecimal(), approve = true)
+        assertEquals("0", approved.string("countedStock"))
+        assertEquals("1", approved.string("finalApprovedRound"))
+        val cleared = approved.withStocktakeCount(1, null, approve = false)
+        assertEquals("13", cleared.string("countedStock"))
+        assertTrue(cleared.isNull("finalApprovedRound"))
+    }
+
+    @Test
     fun saleKeepsQuantitiesSeparateAndPricesEachUnit() {
         val product = obj("salePrice" to 2500, "units" to JSONArray(listOf(
             obj("name" to "عدد", "factor" to 1), obj("name" to "کارتن", "factor" to 24)
@@ -276,6 +291,28 @@ class RealRoutesTest {
         val created = repo.createSaleProduct(productWork, obj("id" to ("p-mobile-" + operationId()), "name" to "کالای مستقل",
             "code" to "CAT-ROOT", "unit" to "عدد", "salePrice" to 2500))
         assertEquals("CAT-ROOT", created.data().string("code"))
+        assertEquals(403, (runCatching { repo.loadStocktakes(productWork) }.exceptionOrNull() as? ApiFailure)?.code)
+        val directory = repo.loadStocktakes(work)
+        assertTrue(directory.editable)
+        assertEquals(setOf("10000", "10002"), directory.sessions.map { it.string("id") }.toSet())
+        val worksheet = directory.sessions.single { it.string("id") == "10000" }
+        val currentItem = worksheet.getJSONArray("items").objects().single()
+        val physical = repo.stocktakeBalances(work, "w1")
+        assertEquals(100, physical.getValue("k1").toInt())
+        assertTrue(repo.stocktakeProducts(work).any { it.string("id") == created.id })
+        val second = obj("productId" to created.id, "expectedStock" to 0, "unit" to "عدد")
+            .withStocktakeCount(1, 0.toBigDecimal(), approve = false)
+        val edit = JSONObject(worksheet.toString()).put("items", JSONArray(listOf(
+            currentItem.withStocktakeCount(2, 101.toBigDecimal(), approve = true), second
+        )))
+        val saved = repo.writeStocktake(work, edit)
+        assertEquals(2, saved.optInt("version"))
+        assertEquals(2, saved.getJSONArray("items").length())
+        assertEquals(409, (runCatching { repo.writeStocktake(work, edit) }.exceptionOrNull() as? ApiFailure)?.code)
+        val applied = repo.writeStocktake(work, saved, apply = true)
+        assertEquals("applied", applied.string("status"))
+        assertEquals(101, repo.stocktakeBalances(work, "w1").getValue("k1").toInt())
+        assertFalse(repo.loadStocktakes(work).sessions.any { it.string("id") == "10000" })
         repo.db.close()
         context.deleteDatabase(name)
         Unit

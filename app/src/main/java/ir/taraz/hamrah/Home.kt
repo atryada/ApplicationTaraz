@@ -95,6 +95,7 @@ internal fun Home(m: TarazModel, work: Workspace, queue: List<Outbox>) {
     if (work.permits("canManageProducts") || work.permits("canCreateSaleInvoice")) {
         Action("کالاها", m.busy, secondary = true) { m.go("products") }
     }
+    Action("انبارگردانی", m.busy, secondary = true) { m.go("stocktaking") }
 
     Action("چک‌های دریافتنی و پرداختنی", m.busy, secondary = true) { m.go("checks") }
     val pending = queue.count { it.state in listOf("QUEUED", "SENDING", "REVIEW") }

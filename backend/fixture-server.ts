@@ -35,6 +35,13 @@ writeFileSync('data.json', JSON.stringify({
   products: [{ id: 'k1', name: 'کالای آزمایشی', code: 'FIX-001', barcode: '6200000', unit: 'عدد', secondaryUnit: 'کارتن',
     unitRatio: 24, unitRatioDirection: 'secondary_to_main', price: 2500, salePrice: 2500, initialStock: 100, warehouseId: 'w1' }],
   warehouse_stocks: [{ id: 'k1_w1', productId: 'k1', warehouseId: 'w1', physicalStock: 100, availableStock: 100, reservedStock: 0 }],
+  stocktakings: [
+    { id: '10000', date: '2026-12-06', warehouseId: 'w1', fiscalYearId: 'y', status: 'in_progress', version: 1 },
+    { id: '10001', date: '2026-12-06', warehouseId: 'w1', fiscalYearId: 'y', status: 'applied', version: 2 },
+    { id: '10002', date: '2026-12-06', warehouseId: 'w1', fiscalYearId: 'y', status: 'pending', version: 1 },
+  ],
+  stocktaking_items: [{ id: 'st-1', stocktakingId: '10000', stocktaking_id: '10000', productId: 'k1',
+    productName: 'کالای آزمایشی', expectedStock: 100, countedStock: 100, unit: 'عدد', unitPrice: 2500 }],
   person_roles: [{ id: 'customer', name: 'مشتری', code: '10' }],
   person_groups: [],
   received_checks: [
