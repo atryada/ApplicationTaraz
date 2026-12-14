@@ -8,8 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -133,8 +131,9 @@ internal fun EditorView(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("${saleLines.size.toString().fa()} ردیف کالا", style = MaterialTheme.typography.labelLarge)
                         if (saleLines.isNotEmpty() && total != null) {
-                            Text("جمع برآوردی: ${total.toPlainString().money()} ${work.currency}",
-                                Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.labelLarge,
+                            Text("جمع کل: ${total.toPlainString().money()} ${work.currency}",
+                                Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
                                 textAlign = TextAlign.End)
                         }
                     }
@@ -241,20 +240,17 @@ private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: Stri
     items.forEachIndexed { index, line ->
         val reference = products[line.string("productId")]
         val product = reference?.data()
+        val selectedUnit = line.string("selectedUnit")
+        val productUnits = product?.units().orEmpty()
+        fun replaceLine(changed: JSONObject) = replace(items.toMutableList().apply { set(index, changed) })
         fun set(key: String, value: String) {
-            val changed = JSONObject(line.toString()).put(key, value)
-            replace(items.toMutableList().apply { set(index, changed) })
+            replaceLine(JSONObject(line.toString()).put(key, value))
         }
         Panel {
             if (quickSale) {
                 SectionTitle(reference?.name ?: "قلم ${(index + 1).toString().fa()}")
-                Text("${line.string("unitPrice").money()} $currency / ${line.string("selectedUnit")}",
-                    style = MaterialTheme.typography.bodyMedium)
-                quickSaleTotal(listOf(line))?.let {
-                    Text("جمع ردیف: ${it.toPlainString().money()} $currency", style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary)
-                }
                 val count = line.string("quantity").decimal()
+                val unitPrice = line.string("unitPrice").decimal()
                 fun step(delta: Int) {
                     val current = latestForm()
                     val latestItems = current.optJSONArray("items").objects().toMutableList()
@@ -263,28 +259,44 @@ private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: Stri
                     val next = (item.string("quantity").decimal() ?: return) + delta.toBigDecimal()
                     if (next.signum() <= 0 || next.toPlainString().decimal() == null) return
                     latestItems[index] = JSONObject(item.toString()).put("quantity", next.toPlainString())
-                    update(JSONObject(current.toString()).put("items", JSONArray(latestItems)))
+                    update(current.withSaleItems(latestItems))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { step(-1) }, enabled = count != null && count > 1.toBigDecimal(),
-                        modifier = Modifier.semantics { contentDescription = "کاهش تعداد" }) { Text("−") }
-                    Text("${line.string("quantity").fa()} ${line.string("selectedUnit")}", style = MaterialTheme.typography.titleMedium)
-                    OutlinedButton(onClick = { step(1) }, enabled = count != null,
-                        modifier = Modifier.semantics { contentDescription = "افزایش تعداد" }) { Text("+") }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val role = when (productUnits.indexOfFirst { it.string("name") == selectedUnit }) {
+                        -1 -> "واحد"
+                        0 -> "واحد اصلی"
+                        else -> "واحد فرعی"
+                    }
+                    Text("$role: ${selectedUnit.ifBlank { "—" }}", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                    SaleQuantityControls(line.string("quantity").fa(), selectedUnit,
+                        count != null, count != null && count > 1.toBigDecimal(), { step(1) }, { step(-1) })
                 }
-                TextButton(onClick = { expandedLine = if (expandedLine == index) -1 else index }) {
-                    Text(if (expandedLine == index) "بستن جزئیات" else "ویرایش قلم")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SaleLineAmount("قیمت واحد", unitPrice, currency, Modifier.weight(1f))
+                    val gross = if (count != null && unitPrice != null) count * unitPrice else null
+                    SaleLineAmount("مبلغ قبل از تخفیف و مالیات", gross, currency, Modifier.weight(1f))
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    SaleLineAmount("جمع نهایی ردیف", quickSaleTotal(listOf(line)), currency, Modifier.weight(1f), accent = true)
+                    TextButton(onClick = { expandedLine = if (expandedLine == index) -1 else index }) {
+                        Text(if (expandedLine == index) "بستن جزئیات" else "ویرایش قلم")
+                    }
                 }
             }
             else Picker("کالا", line.string("productId"), choices, { id ->
                 replace(items.toMutableList().apply { set(index, pick(id)) })
             })
             if (!quickSale || expandedLine == index) {
-                val units = product?.units().orEmpty().map {
-                    Choice(it.string("name"), it.string("name"), "ضریب ${it.string("factor").fa()}")
+                val units = productUnits.mapIndexed { position, unit ->
+                    Choice(unit.string("name"), unit.string("name"),
+                        if (quickSale) { if (position == 0) "واحد اصلی" else "واحد فرعی" }
+                        else "ضریب ${unit.string("factor").fa()}")
                 }
-                Picker("واحد", line.string("selectedUnit"), units, { set("selectedUnit", it) })
+                Picker("واحد", selectedUnit, units, {
+                    if (quickSale && product != null) replaceLine(line.changeSaleUnit(product, it))
+                    else set("selectedUnit", it)
+                })
                 Field("تعداد", line.string("quantity"), { set("quantity", it) }, KeyboardType.Decimal, ltr = true)
                 Field("قیمت واحد ($currency)", line.string("unitPrice"), { set("unitPrice", it) }, KeyboardType.Decimal, ltr = true)
                 Field("تخفیف (درصد)", line.string("discountPercent"), { set("discountPercent", it) },
@@ -306,5 +318,17 @@ private fun InvoiceLines(form: JSONObject, refs: List<Reference>, currency: Stri
         Picker("افزودن کالا با نام، کد یا بارکد", "", choices, { replace(items + pick(it)) })
     }
     OperationConfirmationDialog(pendingRemoval, { pendingRemoval = null })
+}
+
+@Composable
+private fun SaleLineAmount(label: String, amount: java.math.BigDecimal?, currency: String,
+    modifier: Modifier = Modifier, accent: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+        Text(amount?.let { "${it.toPlainString().money()} $currency" } ?: "—",
+            style = if (accent) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+            color = if (accent) colors.primary else colors.onSurface)
+    }
 }
 

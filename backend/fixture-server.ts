@@ -30,7 +30,8 @@ writeFileSync('data.json', JSON.stringify({
   cashboxes: [{ id: 'cash', name: 'صندوق آزمایشی', balance: 500, accountingCode: '110101' }],
   accounts: [{ id: 'bank', name: 'بانک آزمایشی', bankName: 'بانک آزمایشی', balance: 500, accountingCode: '110201' }],
   warehouses: [{ id: 'w1', name: 'انبار آزمایشی', isActive: true }],
-  products: [{ id: 'k1', name: 'کالای آزمایشی', barcode: '6200000', unit: 'عدد', price: 2500, salePrice: 2500 }],
+  products: [{ id: 'k1', name: 'کالای آزمایشی', barcode: '6200000', unit: 'عدد', secondaryUnit: 'کارتن',
+    unitRatio: 24, unitRatioDirection: 'secondary_to_main', price: 2500, salePrice: 2500 }],
   person_roles: [{ id: 'customer', name: 'مشتری', code: '10' }],
   person_groups: [],
   received_checks: [

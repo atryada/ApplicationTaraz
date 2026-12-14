@@ -17,6 +17,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -25,6 +27,7 @@ import androidx.compose.ui.window.DialogProperties
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigDecimal
+import java.math.MathContext
 import java.math.RoundingMode
 
 internal fun quickSaleTotal(lines: List<JSONObject>): BigDecimal? {
@@ -40,20 +43,44 @@ internal fun quickSaleTotal(lines: List<JSONObject>): BigDecimal? {
     return total.setScale(6, RoundingMode.HALF_UP).stripTrailingZeros()
 }
 
-internal fun addQuickSaleItem(form: JSONObject, reference: Reference): JSONObject {
+private fun catalogSalePrice(data: JSONObject, unit: JSONObject): String? {
+    val base = data.string("salePrice").toBigDecimalOrNull() ?: BigDecimal.ZERO
+    val factor = unit.string("factor").toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return null
+    return (if (factor.compareTo(BigDecimal.ONE) == 0) base else (base * factor).setScale(2, RoundingMode.HALF_UP))
+        .stripTrailingZeros().toPlainString().takeIf { it.decimal() != null }
+}
+
+internal fun JSONObject.withSaleItems(lines: List<JSONObject>): JSONObject =
+    JSONObject(toString()).put("items", JSONArray(lines))
+
+internal fun JSONObject.changeSaleUnit(product: JSONObject, name: String): JSONObject {
+    val oldName = string("selectedUnit")
+    if (name == oldName) return this
+    val units = product.units()
+    val next = units.firstOrNull { it.string("name") == name } ?: return this
+    val previous = units.firstOrNull { it.string("name") == oldName }
+    val previousFactor = previous?.string("factor")?.toBigDecimalOrNull()
+    val nextFactor = next.string("factor").toBigDecimalOrNull()
+    val currentPrice = string("unitPrice").decimal()
+    val defaultPrice = previous?.let { catalogSalePrice(product, it)?.decimal() }
+    val price = when {
+        currentPrice == null || previousFactor == null || nextFactor == null || previousFactor.signum() <= 0 ||
+            (defaultPrice != null && currentPrice.compareTo(defaultPrice) == 0) -> catalogSalePrice(product, next)
+        else -> (currentPrice * nextFactor).divide(previousFactor, MathContext.DECIMAL128)
+            .setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString().takeIf { it.decimal() != null }
+    }
+    return JSONObject(toString()).put("selectedUnit", name).put("unitPrice", price.orEmpty())
+}
+
+internal fun addQuickSaleItem(form: JSONObject, reference: Reference, unitName: String? = null): JSONObject {
     val product = reference.data()
-    val unit = product.units().firstOrNull()?.string("name").orEmpty()
-    val price = (product.string("salePrice").decimal() ?: BigDecimal.ZERO).toPlainString()
+    val unit = product.units().firstOrNull { unitName == null || it.string("name") == unitName } ?: return form
+    val name = unit.string("name").takeIf(String::isNotBlank) ?: return form
+    val price = catalogSalePrice(product, unit) ?: return form
     val tax = product.string("taxPercent").ifBlank { "0" }
     val lines = form.optJSONArray("items").objects().toMutableList()
-    val index = lines.indexOfFirst { item ->
-        item.string("productId") == reference.id && item.string("selectedUnit") == unit &&
-            item.string("unitPrice").decimal()?.compareTo(price.toBigDecimal()) == 0 &&
-            item.string("discountPercent").decimal()?.signum() == 0 &&
-            item.string("taxPercent").decimal()?.compareTo(tax.toBigDecimalOrNull() ?: BigDecimal.ZERO) == 0 &&
-            item.string("quantity").decimal()?.signum() == 1
-    }
-    if (index < 0) lines.add(obj("productId" to reference.id, "selectedUnit" to unit, "quantity" to "1",
+    val index = standardSaleLine(lines, reference.id, name, price, tax)
+    if (index < 0) lines.add(obj("productId" to reference.id, "selectedUnit" to name, "quantity" to "1",
         "unitPrice" to price, "discountPercent" to "0", "taxPercent" to tax))
     else {
         val line = JSONObject(lines[index].toString())
@@ -61,7 +88,19 @@ internal fun addQuickSaleItem(form: JSONObject, reference: Reference): JSONObjec
         if (next.decimal() == null) return form
         lines[index] = line.put("quantity", next)
     }
-    return JSONObject(form.toString()).put("items", JSONArray(lines))
+    return form.withSaleItems(lines)
+}
+
+private fun standardSaleLine(lines: List<JSONObject>, productId: String, unit: String, price: String?, tax: String): Int {
+    val priceValue = price?.decimal() ?: return -1
+    val taxValue = tax.decimal() ?: return -1
+    return lines.indexOfLast { item ->
+        item.string("productId") == productId && item.string("selectedUnit") == unit &&
+            item.string("unitPrice").decimal()?.compareTo(priceValue) == 0 &&
+            item.string("discountPercent").decimal()?.signum() == 0 &&
+            item.string("taxPercent").decimal()?.compareTo(taxValue) == 0 &&
+            item.string("quantity").decimal()?.signum() == 1
+    }
 }
 
 @Composable
@@ -71,6 +110,7 @@ internal fun SaleProductPicker(
     var open by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var creating by rememberSaveable { mutableStateOf(false) }
+    var pendingRemoval by remember { mutableStateOf<OperationConfirmation?>(null) }
     val focus = LocalFocusManager.current
     Action("افزودن کالا", m.busy, secondary = !primary) {
         focus.clearFocus()
@@ -78,7 +118,11 @@ internal fun SaleProductPicker(
         open = true
     }
     if (!open) return
-    fun add(reference: Reference) = update(addQuickSaleItem(m.editor?.fields ?: form, reference))
+    fun add(reference: Reference, unit: String? = null) {
+        val current = m.editor?.fields ?: form
+        val changed = addQuickSaleItem(current, reference, unit)
+        if (changed !== current) update(changed)
+    }
     if (creating) {
         QuickProductDialog(m, work, onClose = { creating = false }) { reference ->
             add(reference)
@@ -102,14 +146,27 @@ internal fun SaleProductPicker(
             } }
     }
     val lines = remember(form) { form.optJSONArray("items").objects() }
-    val selected = remember(lines) {
-        lines.groupBy { it.string("productId") }.mapValues { (_, rows) ->
-            rows.groupBy { it.string("selectedUnit") }.map { (unit, sameUnit) ->
-                val count = sameUnit.fold(BigDecimal.ZERO) { total, line ->
-                    total + (line.string("quantity").decimal() ?: BigDecimal.ZERO)
-                }
-                "${count.stripTrailingZeros().toPlainString().fa()} $unit"
-            }.joinToString("، ")
+    val selected = remember(lines) { lines.groupBy { it.string("productId") } }
+    fun decrease(product: SaleCatalogItem, unit: SaleCatalogUnit) {
+        val current = m.editor?.fields ?: form
+        val rows = current.optJSONArray("items").objects().toMutableList()
+        val standard = standardSaleLine(rows, product.reference.id, unit.name, unit.price, product.tax)
+        val index = if (standard >= 0) standard else rows.indexOfLast {
+            it.string("productId") == product.reference.id && it.string("selectedUnit") == unit.name &&
+                it.string("quantity").decimal()?.signum() == 1
+        }
+        val line = rows.getOrNull(index) ?: return
+        val count = line.string("quantity").decimal() ?: return
+        if (count > BigDecimal.ONE) {
+            rows[index] = JSONObject(line.toString()).put("quantity", (count - BigDecimal.ONE).toPlainString())
+            update(current.withSaleItems(rows))
+        } else {
+            pendingRemoval = OperationConfirmation("تأیید حذف ردیف",
+                "با کم‌کردن تعداد، این ردیف از پیش‌نویس فاکتور حذف می‌شود.", "حذف ردیف",
+                listOf("کالا" to product.reference.name, "واحد" to unit.name)) {
+                rows.removeAt(index)
+                update(current.withSaleItems(rows))
+            }
         }
     }
     Dialog(onDismissRequest = { open = false }, properties = DialogProperties(
@@ -138,16 +195,16 @@ internal fun SaleProductPicker(
                         keyboardActions = KeyboardActions(onSearch = { pickerFocus.clearFocus() }),
                         shape = MaterialTheme.shapes.medium)
                     key(query) {
-                        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(horizontal = 16.dp)) {
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp, 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (matches.isEmpty()) item {
                                 Notice(if (catalog.isEmpty()) "فهرست کالا در دسترس نیست." else "کالایی پیدا نشد.",
                                     Modifier.padding(vertical = 8.dp))
                             }
                             items(matches, key = { it.reference.id }) { product ->
-                                SaleCatalogRow(product, work.currency, selected[product.reference.id], enabled = !m.busy) {
-                                    add(product.reference)
-                                }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                SaleCatalogRow(product, work.currency, selected[product.reference.id].orEmpty(),
+                                    enabled = !m.busy, onAdd = { add(product.reference, it.name) },
+                                    onDecrease = { decrease(product, it) })
                             }
                         }
                     }
@@ -159,36 +216,78 @@ internal fun SaleProductPicker(
             }
         }
     }
+    OperationConfirmationDialog(pendingRemoval, { pendingRemoval = null }, enabled = !m.busy)
 }
+
+private data class SaleCatalogUnit(val name: String, val price: String?, val main: Boolean)
 
 private class SaleCatalogItem(val reference: Reference) {
     private val data = reference.data()
     val code = data.string("code")
     val barcode = data.string("barcode")
-    val unit = data.units().firstOrNull()?.string("name").orEmpty()
-    val price = data.string("salePrice").ifBlank { "0" }
+    val tax = data.string("taxPercent").ifBlank { "0" }
+    val units = data.units().mapIndexedNotNull { index, unit ->
+        unit.string("name").takeIf(String::isNotBlank)?.let { SaleCatalogUnit(it, catalogSalePrice(data, unit), index == 0) }
+    }.distinctBy { it.name }
     val keys = listOf(reference.name, code, barcode).map(String::searchKey)
 }
 
 @Composable
-private fun SaleCatalogRow(product: SaleCatalogItem, currency: String, selected: String?, enabled: Boolean, onAdd: () -> Unit) {
+private fun SaleCatalogRow(product: SaleCatalogItem, currency: String, lines: List<JSONObject>, enabled: Boolean,
+    onAdd: (SaleCatalogUnit) -> Unit, onDecrease: (SaleCatalogUnit) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(onClick = onAdd, enabled = enabled, color = colors.background) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(product.reference.name, style = MaterialTheme.typography.titleMedium)
-                val identifiers = listOfNotNull(product.code.takeIf(String::isNotBlank)?.let { "کد: ${it.fa()}" },
-                    product.barcode.takeIf(String::isNotBlank)?.let { "بارکد: ${it.fa()}" })
-                if (identifiers.isNotEmpty()) Text(identifiers.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant)
-                Text("${product.price.money()} $currency${product.unit.takeIf(String::isNotBlank)?.let { " / $it" }.orEmpty()}",
-                    style = MaterialTheme.typography.bodyMedium)
-                if (selected != null) Text("در فاکتور: $selected", color = colors.primary, style = MaterialTheme.typography.labelMedium)
+    val selected = lines.isNotEmpty()
+    OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(
+        containerColor = if (selected) colors.primaryContainer else colors.surface
+    )) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(product.reference.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (selected) Text("✓ در فاکتور", color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelMedium)
             }
-            Surface(shape = MaterialTheme.shapes.medium, color = colors.secondaryContainer) {
-                Text("+ افزودن", Modifier.padding(horizontal = 12.dp, vertical = 10.dp), style = MaterialTheme.typography.labelLarge)
+            val identifiers = listOfNotNull(product.code.takeIf(String::isNotBlank)?.let { "کد: ${it.fa()}" },
+                product.barcode.takeIf(String::isNotBlank)?.let { "بارکد: ${it.fa()}" })
+            if (identifiers.isNotEmpty()) Text(identifiers.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant)
+            if (product.units.isEmpty()) Text("واحد فروش در دسترس نیست.", style = MaterialTheme.typography.bodySmall)
+            for (unit in product.units) {
+                val count = lines.filter { it.string("selectedUnit") == unit.name }
+                    .fold(BigDecimal.ZERO) { total, line -> total + (line.string("quantity").decimal() ?: BigDecimal.ZERO) }
+                HorizontalDivider(color = colors.outlineVariant)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${if (unit.main) "واحد اصلی" else "واحد فرعی"}: ${unit.name}",
+                            style = MaterialTheme.typography.labelLarge)
+                        Text(unit.price?.let { "${it.money()} $currency" } ?: "قیمت نامعتبر",
+                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    if (count.signum() == 0) {
+                        FilledTonalButton(onClick = { onAdd(unit) }, enabled = enabled && unit.price != null,
+                            modifier = Modifier.semantics { contentDescription = "افزودن ${unit.name}" }) { Text("افزودن") }
+                    } else {
+                        SaleQuantityControls(count.stripTrailingZeros().toPlainString().fa(), unit.name,
+                            enabled && unit.price != null, enabled, { onAdd(unit) }, { onDecrease(unit) })
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+internal fun SaleQuantityControls(quantity: String, unit: String, canIncrease: Boolean, canDecrease: Boolean,
+    onIncrease: () -> Unit, onDecrease: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onDecrease, enabled = canDecrease,
+            modifier = Modifier.semantics { contentDescription = "کاهش تعداد $unit".trimEnd() }) {
+            Text("−", style = MaterialTheme.typography.titleLarge)
+        }
+        Text(quantity, style = MaterialTheme.typography.titleMedium)
+        IconButton(onClick = onIncrease, enabled = canIncrease,
+            modifier = Modifier.semantics { contentDescription = "افزایش تعداد $unit".trimEnd() }) {
+            Text("+", style = MaterialTheme.typography.titleLarge)
         }
     }
 }

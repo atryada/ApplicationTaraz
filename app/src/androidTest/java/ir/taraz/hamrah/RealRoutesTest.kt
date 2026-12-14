@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -12,6 +13,29 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class RealRoutesTest {
+    @Test
+    fun saleKeepsQuantitiesSeparateAndPricesEachUnit() {
+        val product = obj("salePrice" to 2500, "units" to JSONArray(listOf(
+            obj("name" to "عدد", "factor" to 1), obj("name" to "کارتن", "factor" to 24)
+        )))
+        val ref = Reference("work", "products", "k1", "کالای آزمایشی", product.toString())
+        val main = addQuickSaleItem(obj(), ref)
+        val mixed = addQuickSaleItem(addQuickSaleItem(main, ref, "کارتن"), ref, "کارتن")
+        val lines = mixed.optJSONArray("items").objects()
+        assertEquals(listOf("عدد", "کارتن"), lines.map { it.string("selectedUnit") })
+        assertEquals(listOf("1", "2"), lines.map { it.string("quantity") })
+        assertEquals(listOf("2500", "60000"), lines.map { it.string("unitPrice") })
+        assertEquals("122500", quickSaleTotal(lines)?.toPlainString())
+        assertEquals("2500", lines[1].changeSaleUnit(product, "عدد").string("unitPrice"))
+        val custom = JSONObject(lines[1].toString()).put("unitPrice", "48000")
+        assertEquals("2000", custom.changeSaleUnit(product, "عدد").string("unitPrice"))
+        val fractional = obj("salePrice" to 2500, "units" to JSONArray(listOf(
+            obj("name" to "شاخه", "factor" to 1), obj("name" to "متر", "factor" to "0.16666666666666667")
+        )))
+        val meters = addQuickSaleItem(obj(), ref.copy(json = fractional.toString()), "متر")
+        assertEquals("416.67", meters.optJSONArray("items").objects().single().string("unitPrice"))
+    }
+
     @Test
     fun sortPeopleByNumericCodesAndBalanceDirection() {
         fun person(id: String, code: String) = Reference("work", "persons", id, id,
