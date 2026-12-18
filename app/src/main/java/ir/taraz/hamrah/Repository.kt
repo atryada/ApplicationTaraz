@@ -111,6 +111,48 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         reference
     }
 
+    suspend fun prepareSalePriceChange(work: Workspace, product: Reference, price: java.math.BigDecimal): SalePriceChange {
+        require(work.permits("canManageProducts") && product.scope == work.scope && price.signum() > 0) {
+            "مجوز ثبت قیمت یا مبلغ معتبر نیست."
+        }
+        val access = api.authorized(work.origin, work.user, "/api/v1/mobile/auth/my-permissions", work.store)
+            .requireSuccess().getJSONObject("permissions")
+        require(access.optBoolean("canManageProducts")) { "مجوز مدیریت کالا در دسترس نیست." }
+        val row = legacyCollection(work.origin, work.user, work.store, "products")
+            .firstOrNull { it.string("id") == product.id && it.isLegacyActive() }
+            ?: error("کالای فعال در تراز پیدا نشد.")
+        val oldPrice = legacyProduct(row).string("salePrice").toBigDecimalOrNull()
+        val shownPrice = product.data().string("salePrice").toBigDecimalOrNull()
+        require(oldPrice != null && shownPrice != null && oldPrice.compareTo(shownPrice) == 0) {
+            "قیمت کالا در تراز تغییر کرده است. فهرست را به‌روز کنید."
+        }
+        require(oldPrice.compareTo(price) != 0) { "قیمت جدید با قیمت فعلی یکسان است." }
+        val operation = operationId()
+        val date = java.time.Instant.now().toString()
+        val patch = obj("price" to price, "salePrice" to price, "priceChangeDate" to date)
+        val update = obj("type" to "update", "key" to "products", "id" to product.id, "data" to patch)
+        if (!row.isNull("version")) update.put("version", row.get("version"))
+        val history = obj("id" to operation, "productId" to product.id, "date" to date, "type" to "sale", "price" to price)
+        val append = obj("type" to "append", "key" to "product_price_history", "data" to history)
+        return SalePriceChange(work.scope, operation, product.id, price, obj("operations" to JSONArray(listOf(update, append))).toString())
+    }
+
+    suspend fun submitSalePriceChange(work: Workspace, change: SalePriceChange): Unit = catalogLock.withLock {
+        require(work.permits("canManageProducts") && change.scope == work.scope)
+        val reply = api.authorized(work.origin, work.user, "/api/data/batch", work.store,
+            method = "POST", data = change.body, operation = change.id)
+        val result = reply.requireSuccess()
+        val results = result.optJSONArray("results").objects()
+        require(reply.store == work.store && reply.ack == change.id && result.optBoolean("success") &&
+            results.any { it.string("id") == change.productId && it.string("status") == "updated" } &&
+            results.any { it.string("id") == change.id && it.string("status") == "appended" }) {
+            "ثبت قیمت و تاریخچه از تراز تأیید نشد. همان عملیات را دوباره بررسی کنید."
+        }
+        val current = dao.references(work.scope).first().firstOrNull { it.kind == "products" && it.id == change.productId }
+        if (current != null) dao.references(listOf(current.copy(json = current.data()
+            .put("salePrice", change.price).toString())))
+    }
+
     suspend fun activate(scope: String) = workspaceLock.withLock {
         check(prefs.edit().putString("active", scope).commit())
         active.value = scope

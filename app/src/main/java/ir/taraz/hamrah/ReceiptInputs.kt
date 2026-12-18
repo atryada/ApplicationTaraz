@@ -186,12 +186,12 @@ private object MoneyVisualTransformation : VisualTransformation {
 }
 
 @Composable
-internal fun ReceiptAmountField(value: String, currency: String, onChange: (String) -> Unit) {
+internal fun ReceiptAmountField(value: String, currency: String, label: String = "مبلغ", onChange: (String) -> Unit) {
     val equivalent = rialEquivalent(value, currency)
     OutlinedTextField(value = value.ascii().replace("٬", "").replace(",", ""),
         onValueChange = { onChange(it.ascii().replace("٬", "").replace(",", "")) },
         modifier = Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text("مبلغ ($currency)") }, shape = MaterialTheme.shapes.medium,
+        label = { Text("$label ($currency)") }, shape = MaterialTheme.shapes.medium,
         textStyle = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Ltr),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         visualTransformation = MoneyVisualTransformation,

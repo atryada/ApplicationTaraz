@@ -319,6 +319,16 @@ class RealRoutesTest {
         assertEquals("applied", applied.string("status"))
         assertEquals(101, repo.stocktakeBalances(work, "w1").getValue("k1").toInt())
         assertFalse(repo.loadStocktakes(work).sessions.any { it.string("id") == "10000" })
+        val priceProduct = repo.dao.references(work.scope).first().single { it.kind == "products" && it.id == "k1" }
+        val priceChange = repo.prepareSalePriceChange(work, priceProduct, 3200.toBigDecimal())
+        repo.submitSalePriceChange(work, priceChange)
+        repo.submitSalePriceChange(work, priceChange)
+        val historyReply = repo.api.authorized(origin, work.user, "/api/data/product_price_history?page=1&pageSize=200", work.store).requireSuccess()
+        val entry = historyReply.getJSONArray("items").objects().single { it.string("id") == priceChange.id }
+        assertEquals("sale", entry.string("type"))
+        assertEquals(3200, entry.getInt("price"))
+        assertTrue(entry.string("date").isNotBlank())
+        assertEquals("3200", repo.dao.references(work.scope).first().single { it.kind == "products" && it.id == "k1" }.data().string("salePrice"))
         repo.db.close()
         context.deleteDatabase(name)
         Unit

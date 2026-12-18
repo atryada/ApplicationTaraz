@@ -113,7 +113,9 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
         captchaReady = false
         captcha = null
         val reply = repo.api.raw(loginOrigin, "/api/auth/captcha")
-        if (reply.code != 404 && !reply.isHtml) {
+        // Older ERP versions protect unrecognized /api/auth paths with a 401.
+        // The login endpoint itself still enforces a challenge when configured.
+        if (reply.code !in listOf(401, 404) && !reply.isHtml) {
             val data = reply.requireSuccess()
             if (data.optBoolean("enabled", true)) {
                 require(data.string("id").isNotBlank() && data.string("image").startsWith("data:image/")) { "تصویر کپچا معتبر نیست." }
@@ -222,7 +224,7 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
         if (kind == "invoice" && existing == null) {
             repo.dao.document(Document(work.scope, id, kind, fields.toString(), System.currentTimeMillis()))
         }
-        editor = Editor(id, kind, fields, backScreen = if (screen == "people") "people" else "home")
+        editor = Editor(id, kind, fields, backScreen = if (screen in setOf("people", "menu", "invoices")) screen else "home")
         go("editor")
     }
 

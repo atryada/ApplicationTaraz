@@ -19,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
@@ -123,16 +125,30 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
         if (m.busy) return
         if (m.screen == "editor" && saleItems) saleItems = false
         else if (m.screen == "editor") m.closeEditor()
-        else m.go(if (work == null) "connect" else "home")
+        else m.go(when {
+            work == null -> "connect"
+            m.screen in setOf("queue", "invoices", "people", "products", "checks", "stocktaking", "updates", "prices") -> "menu"
+            else -> "home"
+        })
     }
     BackHandler(m.screen != "home" && !(work == null && m.screen == "connect")) { back() }
     val titles = mapOf("connect" to "اتصال به تراز", "login" to "ورود به حساب تراز", "stores" to "انتخاب کسب‌وکار",
         "queue" to "اتصال و صف ارسال", "invoices" to "فاکتورها", "people" to "فهرست اشخاص", "products" to "کالاها",
-        "updates" to "به‌روزرسانی", "checks" to "چک‌های دریافتنی و پرداختنی", "stocktaking" to "انبارگردانی")
+        "updates" to "به‌روزرسانی", "checks" to "چک‌های دریافتنی و پرداختنی", "stocktaking" to "انبارگردانی",
+        "menu" to "منوی عملیات", "prices" to "ثبت سریع قیمت فروش")
     val title = if (m.screen == "editor") m.editor?.let { editorLabel(it) }.orEmpty()
         else titles[m.screen] ?: "تراز همراه"
     val colors = MaterialTheme.colorScheme
-    Scaffold(containerColor = colors.background) { padding ->
+    Scaffold(containerColor = colors.background, bottomBar = {
+        if (work != null && m.screen in setOf("home", "menu")) {
+            NavigationBar(containerColor = colors.surface) {
+                NavigationBarItem(selected = m.screen == "home", onClick = { m.go("home") }, enabled = !m.busy,
+                    icon = { Icon(Icons.Outlined.Home, null) }, label = { Text("داشبورد") })
+                NavigationBarItem(selected = m.screen == "menu", onClick = { m.go("menu") }, enabled = !m.busy,
+                    icon = { Icon(Icons.Outlined.Menu, null) }, label = { Text("منو") })
+            }
+        }
+    }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
             .imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(
@@ -140,7 +156,7 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                     .heightIn(min = 54.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                val showBack = m.screen != "home" && !(work == null && m.screen == "connect")
+                val showBack = m.screen !in setOf("home", "menu") && !(work == null && m.screen == "connect")
                 if (showBack) {
                     IconButton(onClick = ::back, enabled = !m.busy) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, "بازگشت")
@@ -155,7 +171,9 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                             color = colors.onSurfaceVariant)
                     }
                 }
-                if (!showBack) TextButton(onClick = { m.go("updates") }, enabled = !m.busy) { Text("به‌روزرسانی") }
+                if (work == null && m.screen == "connect") {
+                    TextButton(onClick = { m.go("updates") }, enabled = !m.busy) { Text("به‌روزرسانی") }
+                }
             }
             if (m.busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else HorizontalDivider(color = colors.outlineVariant)
             if (m.note.isNotBlank()) {
@@ -172,6 +190,8 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                 ChecksScreen(m, work, body)
             } else if (m.screen == "products" && work != null) {
                 ProductDirectory(m, work, refs, body)
+            } else if (m.screen == "prices" && work != null) {
+                SalePricesScreen(m, work, refs, body)
             } else if (m.screen == "stocktaking" && work != null) {
                 StocktakingScreen(m, work, body)
             } else key(m.screen) {
@@ -196,7 +216,8 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                         "queue" -> if (work != null) Queue(m, work, docs, queue)
                         "invoices" -> if (work != null) Invoices(m, work, docs, queue)
                         "updates" -> GitHubUpdateScreen(versionName)
-                        else -> if (work != null) Home(m, work, queue)
+                        "menu" -> if (work != null) OperationsMenu(m, work)
+                        else -> if (work != null) Home(m, work, refs, docs, queue)
                     }
                 }
             }
@@ -542,7 +563,7 @@ private fun QueueState(state: String?, label: String) {
     }
 }
 
-private fun stateLabel(state: String) = when (state) {
+internal fun stateLabel(state: String) = when (state) {
     "SENDING" -> "در حال ارسال"
     "ACK" -> "تأییدشده"
     "REVIEW" -> "نیازمند بررسی"
@@ -550,7 +571,7 @@ private fun stateLabel(state: String) = when (state) {
     else -> "در صف"
 }
 
-private fun documentLabel(task: Outbox) = when (task.kind) {
+internal fun documentLabel(task: Outbox) = when (task.kind) {
     "person" -> "شخص"
     "invoice" -> when {
         task.path == POST_SALE -> "ثبت قطعی فروش"
