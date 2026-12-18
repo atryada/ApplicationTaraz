@@ -22,6 +22,47 @@ class WorkflowTest {
     private val name = "test-" + operationId()
 
     @Test
+    fun captchaPayloadAndSeparateServerQueues() = runBlocking {
+        Fixture().use { first ->
+            Fixture().use { second ->
+                val repo = Repository(context, name, autoSchedule = false)
+                val a = first.prepare(repo, "shop")
+                val form = receipt("p1")
+                val id = operationId()
+                repo.enqueue(a, id, "receipt", form, validateAndSerialize(a, id, "receipt", form, repo.dao.references(a.scope).first()))
+                first.online = false
+                val b = second.prepare(repo, "shop")
+                assertNotEquals(a.scope, b.scope)
+                assertEquals(2, repo.dao.workspaces().first().size)
+                assertEquals(-1L, repo.sendNext(a.scope))
+                assertTrue(repo.dao.outbox(b.scope).first().isEmpty())
+                val secondForm = receipt("p1")
+                val secondId = operationId()
+                repo.enqueue(b, secondId, "receipt", secondForm,
+                    validateAndSerialize(b, secondId, "receipt", secondForm, repo.dao.references(b.scope).first()))
+                assertEquals(1, repo.dao.outbox(b.scope).first().size)
+                repo.activate(a.scope)
+                assertNotNull(repo.dao.document(a.scope, id))
+                assertEquals(1, repo.dao.outbox(a.scope).first().size)
+                assertNull(repo.dao.document(a.scope, secondId))
+                repo.db.close()
+            }
+        }
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(400).setBody("{}"))
+            server.start()
+            val repo = Repository(context, name + "-captcha", autoSchedule = false)
+            repo.api.login(server.url("/").toString().trimEnd('/'), "user", "secret", "",
+                obj("id" to "test-challenge", "answer" to "12345"))
+            val payload = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals("test-challenge", payload.getJSONObject("captcha").string("id"))
+            assertEquals("12345", payload.getJSONObject("captcha").string("answer"))
+            repo.db.close()
+        }
+        Unit
+    }
+
+    @Test
     fun offlineDependencyReopenAndLostReceiptReply() = runBlocking {
         Fixture().use { f ->
             var repo = Repository(context, name, autoSchedule = false)

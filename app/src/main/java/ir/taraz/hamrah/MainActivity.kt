@@ -25,6 +25,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
+import kotlinx.coroutines.flow.first
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -90,6 +92,18 @@ private fun TarazScreen(m: TarazModel) {
                     throw error
                 } catch (_: Exception) {
                     // The queued operation verifies the current role before sending.
+                }
+            }
+            LaunchedEffect(workspace?.scope, workspace?.downloaded) {
+                val work = workspace ?: return@LaunchedEffect
+                try {
+                    m.repo.loadChecks(work, CheckDirection.ISSUED)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: ApiFailure) {
+                    if (e.code == 403) m.repo.clearCachedChecks(work, CheckDirection.ISSUED)
+                } catch (_: Exception) {
+                    // Keep the last complete check list when the host is offline.
                 }
             }
             if (workspace != null) Content(m, workspace, refs, docs, queue)
@@ -193,6 +207,20 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
 
 @Composable
 private fun Connect(m: TarazModel, work: Workspace?) {
+    val saved by m.repo.dao.workspaces().collectAsState(emptyList())
+    if (saved.isNotEmpty()) Panel {
+        SectionTitle("سرورها و فضاهای کار ذخیره‌شده")
+        saved.forEach { workspace ->
+            OutlinedCard(onClick = { m.openSavedWorkspace(workspace) }, enabled = !m.busy,
+                modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(workspace.name + if (workspace.scope == work?.scope) " · فعال" else "")
+                    Text(workspace.origin, style = MaterialTheme.typography.bodySmall)
+                    Text("حساب: ${workspace.user} · باز کردن حتی آفلاین", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
     Panel {
         Text("نشانی سرور محل کار را وارد کنید یا آن را در شبکهٔ محلی پیدا کنید.",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -222,6 +250,11 @@ private fun Login(m: TarazModel) {
     var name by remember { mutableStateOf("") }
     var secret by remember(m.challenge) { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    var answer by remember(m.captcha) { mutableStateOf("") }
+    LaunchedEffect(m.loginOrigin) {
+        snapshotFlow { m.busy }.first { !it }
+        if (m.challenge.isEmpty()) m.refreshCaptcha()
+    }
     Panel {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Text(m.loginOrigin, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -232,15 +265,28 @@ private fun Login(m: TarazModel) {
             TextButton(onClick = { showPassword = !showPassword }) {
                 Text(if (showPassword) "پنهان کردن رمز" else "نمایش رمز")
             }
+            val captcha = m.captcha
+            if (captcha != null) {
+                val bitmap = remember(captcha) {
+                    runCatching {
+                        val bytes = android.util.Base64.decode(captcha.string("image").substringAfter(","), android.util.Base64.DEFAULT)
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }.getOrNull()
+                }
+                if (bitmap != null) Image(bitmap, "تصویر کپچا", Modifier.fillMaxWidth().height(80.dp))
+                else Notice("تصویر کپچا بارگیری نشد.", error = true)
+                Field("کد امنیتی", answer, { answer = it }, KeyboardType.Number, ltr = true)
+            }
+            if (captcha != null || !m.captchaReady) TextButton(onClick = { m.refreshCaptcha() }, enabled = !m.busy) { Text("دریافت کپچای جدید") }
         } else {
             Field("کد یک‌بار مصرف", secret, { secret = it }, KeyboardType.Number, ltr = true)
         }
         Action(if (m.challenge.isEmpty()) "ورود" else "تأیید کد", m.busy ||
-            secret.isBlank() || (m.challenge.isEmpty() && name.isBlank()) ||
+            secret.isBlank() || (m.challenge.isEmpty() && (name.isBlank() || !m.captchaReady || (m.captcha != null && answer.isBlank()))) ||
             (m.challenge.isNotEmpty() && !secret.ascii().matches(Regex("[0-9]{6}")))) {
             val value = secret
             secret = ""
-            m.login(name, value)
+            m.login(name, value, answer)
         }
     }
     Status(m.status)

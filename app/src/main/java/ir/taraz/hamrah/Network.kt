@@ -159,9 +159,11 @@ internal class TarazApi(private val vault: SessionVault) {
         }
     }
 
-    suspend fun login(origin: String, name: String, secret: String, challenge: String): ApiReply =
+    suspend fun login(origin: String, name: String, secret: String, challenge: String, captcha: JSONObject? = null): ApiReply =
         if (challenge.isEmpty()) raw(origin, "/api/auth/login", "POST",
-            obj("username" to name.trim(), "password" to secret).toString())
+            obj("username" to name.trim(), "password" to secret).apply {
+                if (captcha != null) put("captcha", captcha)
+            }.toString())
         else raw(origin, "/api/auth/verify-otp", "POST", obj("tempToken" to challenge,
             "otp" to secret.ascii()).toString())
 

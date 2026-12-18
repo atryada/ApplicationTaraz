@@ -186,8 +186,24 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
                     List(transitions?.length() ?: 0) { transitions?.getString(it).orEmpty() })
             }
         }
-        return rows.sortedWith(compareBy<CheckRow> { it.date ?: java.time.LocalDate.MAX }.thenBy { it.number })
+        val ordered = rows.sortedWith(compareBy<CheckRow> { it.date ?: java.time.LocalDate.MAX }.thenBy { it.number })
+        val kind = "check_cache_${direction.path}"
+        db.withTransaction {
+            dao.clearReferenceKind(work.scope, kind)
+            dao.references(listOf(Reference(work.scope, kind, "", "", obj("downloaded" to System.currentTimeMillis()).toString())) +
+                ordered.map { row -> Reference(work.scope, kind, row.id, row.number, row.cacheJson().toString()) })
+        }
+        return ordered
     }
+
+    suspend fun cachedChecks(work: Workspace, direction: CheckDirection): Pair<Long, List<CheckRow>>? {
+        val rows = dao.cachedReferences(work.scope, "check_cache_${direction.path}")
+        val marker = rows.firstOrNull { it.id.isEmpty() } ?: return null
+        return marker.data().optLong("downloaded") to rows.filter { it.id.isNotEmpty() }.map { cachedCheckRow(it.data()) }
+    }
+
+    suspend fun clearCachedChecks(work: Workspace, direction: CheckDirection) =
+        dao.clearReferenceKind(work.scope, "check_cache_${direction.path}")
 
     private suspend fun loadLegacyChecks(work: Workspace, direction: CheckDirection): List<CheckRow> {
         val profile = api.authorized(work.origin, work.user, "/api/auth/me").requireSuccess().getJSONObject("user")
@@ -527,8 +543,10 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
                 ?: profile?.optJSONArray("financialYears")?.toString() ?: "[]",
             snapshot, System.currentTimeMillis(), referenceNotice = notice)
         db.withTransaction {
+            val cached = dao.references(scope).first().filter { it.kind.startsWith("check_cache_") }
             dao.clearReferences(scope)
             dao.references(rows)
+            dao.references(cached)
             dao.workspace(workspace.copy(lastSync = dao.workspace(scope)?.lastSync ?: 0))
             dao.review(scope, "PERMISSION").forEach { task ->
                 val permission = if (task.path == POST_SALE) "canPostSale" else permission(task.kind, JSONObject(task.template).string("type"))

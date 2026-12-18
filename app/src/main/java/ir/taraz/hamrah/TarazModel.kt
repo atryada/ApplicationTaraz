@@ -32,12 +32,18 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
     internal var loginOrigin by mutableStateOf("")
     internal var account by mutableStateOf("")
     internal var challenge by mutableStateOf("")
+    internal var captcha by mutableStateOf<JSONObject?>(null)
+    internal var captchaReady by mutableStateOf(false)
     internal var stores by mutableStateOf(emptyList<Choice>())
     private var requireUser: String? = null
     private var requireStore: Choice? = null
 
     internal fun go(target: String) {
         note = ""
+        if (target == "login") {
+            captchaReady = false
+            captcha = null
+        }
         screen = target
     }
 
@@ -103,8 +109,44 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
         go("login")
     }
 
-    internal fun login(name: String, secret: String) = run {
-        val reply = repo.api.login(loginOrigin, name, secret, challenge)
+    private suspend fun fetchCaptcha() {
+        captchaReady = false
+        captcha = null
+        val reply = repo.api.raw(loginOrigin, "/api/auth/captcha")
+        if (reply.code != 404 && !reply.isHtml) {
+            val data = reply.requireSuccess()
+            if (data.optBoolean("enabled", true)) {
+                require(data.string("id").isNotBlank() && data.string("image").startsWith("data:image/")) { "تصویر کپچا معتبر نیست." }
+                captcha = data
+            }
+        }
+        captchaReady = true
+    }
+
+    internal fun refreshCaptcha() = run { fetchCaptcha() }
+
+    internal fun openSavedWorkspace(work: Workspace) = run {
+        writes.withLock { repo.activate(work.scope) }
+        repo.origin = work.origin
+        address = work.origin
+        allowHttp = work.origin.startsWith("http://")
+        status = ConnectionStatus(hasNetwork(getApplication()), null, null)
+        editor = null
+        returnTo = null
+        go("home")
+    }
+
+    internal fun login(name: String, secret: String, answer: String = "") = run {
+        val initial = challenge.isEmpty()
+        val proof = captcha?.let { obj("id" to it.string("id"), "answer" to answer.ascii()) }
+        if (initial) require(captchaReady) { "ابتدا کپچا را دریافت کنید." }
+        val reply = try { repo.api.login(loginOrigin, name, secret, challenge, proof) }
+        finally { if (initial) { captcha = null; captchaReady = false } }
+        if (!reply.success && initial) {
+            val message = reply.message()
+            fetchCaptcha()
+            error(message)
+        }
         val data = reply.requireSuccess()
         if (data.optBoolean("requireOTP")) {
             challenge = data.getString("tempToken")

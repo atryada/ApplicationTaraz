@@ -97,7 +97,12 @@ internal fun Home(m: TarazModel, work: Workspace, queue: List<Outbox>) {
     }
     Action("انبارگردانی", m.busy, secondary = true) { m.go("stocktaking") }
 
-    Action("چک‌های دریافتنی و پرداختنی", m.busy, secondary = true) { m.go("checks") }
+    Action("چک‌های پرداختنی و دریافتنی", m.busy, secondary = true) { m.go("checks") }
+    Action("تعویض سرور / فضای کار", m.busy, secondary = true) {
+        m.address = work.origin
+        m.allowHttp = work.origin.startsWith("http://")
+        m.go("connect")
+    }
     val pending = queue.count { it.state in listOf("QUEUED", "SENDING", "REVIEW") }
     val review = queue.count { it.state == "REVIEW" }
     OutlinedCard(

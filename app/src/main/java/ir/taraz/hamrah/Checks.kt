@@ -13,6 +13,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
 internal enum class CheckDirection(val path: String, val label: String, val partyLabel: String) {
     RECEIVED("received", "دریافتنی", "صادرکننده"),
@@ -49,6 +51,27 @@ internal data class CheckRow(
     val statusText get() = checkStatusLabel(status)
 }
 
+internal fun CheckRow.cacheJson() = obj(
+    "id" to id, "number" to number, "sayadId" to sayadId, "amount" to amount, "currency" to currency,
+    "dueDate" to dueDate, "status" to status, "party" to party, "bank" to bank
+)
+
+internal fun cachedCheckRow(row: JSONObject) = CheckRow(row.string("id"), row.string("number"),
+    row.string("sayadId"), row.string("amount"), row.string("currency"), row.string("dueDate"),
+    row.string("status"), row.string("party"), row.string("bank"))
+
+internal fun CheckRow.dueWarning(today: LocalDate = LocalDate.now()): String? {
+    if (CheckStatusTab.forStatus(status) != CheckStatusTab.ACTIVE) return null
+    val due = date ?: return null
+    val days = ChronoUnit.DAYS.between(today, due)
+    return when {
+        days < 0 -> "${(-days).toString().fa()} روز از سررسید گذشته"
+        days == 0L -> "سررسید امروز"
+        days <= 7 -> "${days.toString().fa()} روز تا سررسید"
+        else -> null
+    }
+}
+
 internal fun sortChecksByDueDate(rows: List<CheckRow>, earliestFirst: Boolean): List<CheckRow> {
     val datedFirst = compareBy<CheckRow> { it.date == null }
     val order = if (earliestFirst) datedFirst.thenBy { it.date } else datedFirst.thenByDescending { it.date }
@@ -77,7 +100,7 @@ internal enum class CheckStatusTab(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ChecksScreen(m: TarazModel, work: Workspace, modifier: Modifier) {
-    var direction by rememberSaveable(work.scope) { mutableStateOf(CheckDirection.RECEIVED) }
+    var direction by rememberSaveable(work.scope) { mutableStateOf(CheckDirection.ISSUED) }
     var query by rememberSaveable(work.scope, direction) { mutableStateOf("") }
     var attempt by remember(work.scope) { mutableIntStateOf(0) }
     var rows by remember(work.scope, direction) { mutableStateOf(emptyList<CheckRow>()) }
@@ -87,15 +110,26 @@ internal fun ChecksScreen(m: TarazModel, work: Workspace, modifier: Modifier) {
     var earliestFirst by rememberSaveable(work.scope) { mutableStateOf(true) }
     var selected by remember(work.scope, direction) { mutableStateOf<CheckRow?>(null) }
     var saved by remember(work.scope, direction) { mutableStateOf(false) }
+    var cachedAt by remember(work.scope, direction) { mutableStateOf<Long?>(null) }
     LaunchedEffect(work.scope, direction, attempt) {
         error = ""
         loading = true
+        val local = m.repo.cachedChecks(work, direction)
+        if (local != null) {
+            cachedAt = local.first
+            rows = local.second
+        }
         try {
             rows = m.repo.loadChecks(work, direction)
+            cachedAt = null
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: ApiFailure) {
-            if (exception.code == 401 || exception.code == 403 || exception.code == 404) rows = emptyList()
+            if (exception.code == 403) {
+                rows = emptyList()
+                cachedAt = null
+                m.repo.clearCachedChecks(work, direction)
+            }
             error = exception.message ?: "فهرست چک دریافت نشد."
         } catch (_: Exception) {
             error = "ارتباط با تراز برقرار نشد یا فهرست معتبر نبود."
@@ -136,14 +170,15 @@ internal fun ChecksScreen(m: TarazModel, work: Workspace, modifier: Modifier) {
             }
             TextButton(onClick = { attempt++ }, enabled = !loading) { Text("بازخوانی") }
         }
-        if (error.isNotBlank()) Notice(error, error = true)
+        if (cachedAt != null) Notice("نسخهٔ آفلاین · آخرین دریافت: ${timestamp(cachedAt!!)}")
+        if (error.isNotBlank() && cachedAt == null) Notice(error, error = true)
         else if (!loading && matches.isEmpty()) Notice(if (query.isBlank()) "چکی در این فهرست نیست." else "چکی با این مشخصات پیدا نشد.")
         if (saved) Text("تغییر وضعیت در تراز ثبت شد.", color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.bodyMedium)
         key(statusTab) {
             LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(matches, key = { "check:${it.id}" }) { row ->
-                    CheckCard(row, direction, Modifier.clickable { selected = row; saved = false })
+                    CheckCard(row, direction, Modifier.clickable(enabled = cachedAt == null && !loading) { selected = row; saved = false })
                 }
             }
         }
@@ -172,6 +207,9 @@ internal fun CheckCard(row: CheckRow, direction: CheckDirection, modifier: Modif
         }
         if (row.amount.isNotBlank()) Text("${row.amount.money()} ${row.currency}", style = MaterialTheme.typography.titleLarge)
         if (row.formattedDate.isNotBlank()) Text("سررسید  ${row.formattedDate}")
+        if (direction == CheckDirection.ISSUED) row.dueWarning()?.let {
+            Text(it, color = colors.error, style = MaterialTheme.typography.labelLarge)
+        }
         if (row.party.isNotBlank()) Text("${direction.partyLabel}  ${row.party}")
         val identifiers = listOf(row.bank, row.sayadId.takeIf(String::isNotBlank)?.let { "صیاد ${it.fa()}" }.orEmpty())
             .filter(String::isNotBlank).joinToString(" · ")

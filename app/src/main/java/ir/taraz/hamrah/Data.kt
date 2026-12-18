@@ -66,6 +66,9 @@ data class Outbox(
 
 @Dao
 interface TarazDao {
+    @Query("SELECT * FROM Workspace ORDER BY downloaded DESC") fun workspaces(): Flow<List<Workspace>>
+    @Query("SELECT * FROM Reference WHERE scope = :scope AND kind = :kind") suspend fun cachedReferences(scope: String, kind: String): List<Reference>
+    @Query("DELETE FROM Reference WHERE scope = :scope AND kind = :kind") suspend fun clearReferenceKind(scope: String, kind: String)
     @Query("SELECT * FROM Workspace WHERE scope = :scope") suspend fun workspace(scope: String): Workspace?
     @Query("SELECT * FROM Workspace WHERE scope = :scope") fun watchWorkspace(scope: String): Flow<Workspace?>
     @Upsert suspend fun workspace(row: Workspace)
