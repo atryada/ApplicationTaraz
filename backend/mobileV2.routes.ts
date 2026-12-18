@@ -117,6 +117,7 @@ async function referenceSnapshot(user: any) {
           ...(permitted(user, 'purchase') ? { purchasePrice: Number(row.purchasePrice ?? 0) } : {}),
         };
         return { ...selected(row), code: String(row.code || ''), barcode: String(row.barcode || ''), units,
+          type: String(row.type || 'product'), categoryId: String(row.categoryId || ''), category: String(row.category || ''),
           ...priceFields, taxPercent: Number(row.taxPercent || 0) };
       }))];
     }

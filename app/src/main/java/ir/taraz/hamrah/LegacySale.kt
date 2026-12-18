@@ -22,6 +22,7 @@ internal fun legacyProduct(row: JSONObject): JSONObject {
     }
     return obj("id" to row.getString("id"), "name" to row.getString("name"), "code" to row.string("code"),
         "barcode" to row.string("barcode"), "salePrice" to row.string("salePrice").ifBlank { row.string("price").ifBlank { "0" } },
+        "type" to row.string("type").ifBlank { "product" }, "categoryId" to row.string("categoryId"), "category" to row.string("category"),
         "taxPercent" to row.string("taxPercent").ifBlank { "0" }, "units" to units)
 }
 

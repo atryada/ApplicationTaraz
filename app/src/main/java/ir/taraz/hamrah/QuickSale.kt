@@ -319,6 +319,13 @@ internal fun ProductDirectory(m: TarazModel, work: Workspace, refs: List<Referen
             items(filtered, key = { it.reference.id }) { product ->
                 Panel {
                     SectionTitle(product.reference.name)
+                    val metadata = product.reference.data()
+                    val classification = listOf(
+                        when (metadata.string("type")) { "service" -> "خدمات"; "product" -> "کالای فیزیکی"; else -> "" },
+                        metadata.string("category")
+                    ).filter(String::isNotBlank).joinToString(" · ")
+                    if (classification.isNotBlank()) Text(classification, style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val identifiers = listOfNotNull(product.code.takeIf(String::isNotBlank)?.let { "کد: ${it.fa()}" },
                         product.barcode.takeIf(String::isNotBlank)?.let { "بارکد: ${it.fa()}" })
                     if (identifiers.isNotEmpty()) Text(identifiers.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
@@ -350,8 +357,39 @@ private fun QuickProductDialog(m: TarazModel, work: Workspace, forInvoice: Boole
     var name by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
     var barcode by rememberSaveable { mutableStateOf("") }
-    var unit by rememberSaveable { mutableStateOf("عدد") }
+    var type by rememberSaveable { mutableStateOf("product") }
+    var categoryId by rememberSaveable { mutableStateOf("") }
+    var mainChoice by rememberSaveable { mutableStateOf("عدد") }
+    var mainCustom by rememberSaveable { mutableStateOf("") }
+    var secondaryChoice by rememberSaveable { mutableStateOf("") }
+    var secondaryCustom by rememberSaveable { mutableStateOf("") }
+    var ratio by rememberSaveable { mutableStateOf("") }
+    var direction by rememberSaveable { mutableStateOf("secondary_to_main") }
     var price by rememberSaveable { mutableStateOf("") }
+    var categories by remember(work.scope) { mutableStateOf(emptyList<Choice>()) }
+    var categoryError by remember { mutableStateOf("") }
+    var categoryAttempt by remember { mutableIntStateOf(0) }
+    var categoriesLoading by remember { mutableStateOf(true) }
+    val refs by remember(work.scope) { m.repo.dao.references(work.scope) }.collectAsState(emptyList())
+    val units = remember(refs) {
+        (listOf("عدد", "کارتن", "بسته", "کیلوگرم", "گرم", "متر", "سانتی‌متر", "لیتر", "شاخه", "رول", "جفت", "ساعت", "نفر") +
+            refs.filter { it.kind == "products" }.flatMap { it.data().units().map { unit -> unit.string("name") } })
+            .filter(String::isNotBlank).distinctBy(String::searchKey).map { Choice(it, it) } + Choice("__custom", "واحد دیگر")
+    }
+    val unit = if (mainChoice == "__custom") mainCustom.trim() else mainChoice
+    val secondary = if (secondaryChoice == "__custom") secondaryCustom.trim() else secondaryChoice
+    val factor = if (secondary.isBlank()) java.math.BigDecimal.ONE else ratio.decimal()
+    LaunchedEffect(work.scope, categoryAttempt) {
+        categoriesLoading = true
+        categoryError = ""
+        try {
+            categories = m.repo.productCategories(work)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            categoryError = "دریافت گروه‌های کالا انجام نشد."
+        } finally { categoriesLoading = false }
+    }
     var pending by remember { mutableStateOf<OperationConfirmation?>(null) }
     AlertDialog(onDismissRequest = { if (!m.busy) onClose() }, title = { Text("ثبت کالای جدید") },
         text = {
@@ -359,7 +397,26 @@ private fun QuickProductDialog(m: TarazModel, work: Workspace, forInvoice: Boole
                 Field("نام کالا", name, { name = it })
                 Field("کد کالا", code, { code = it })
                 Field("بارکد (اختیاری)", barcode, { barcode = it }, ltr = true)
-                Field("واحد", unit, { unit = it })
+                SectionTitle("نوع و دسته‌بندی")
+                Picker("نوع کالا یا خدمت", type, listOf(Choice("product", "کالای فیزیکی"), Choice("service", "خدمات")), { type = it }, searchable = false)
+                if (categoriesLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Picker("گروه کالا", categoryId, listOf(Choice("", "بدون گروه (عمومی)")) + categories, { categoryId = it })
+                if (categoryError.isNotBlank()) {
+                    Notice(categoryError, error = true)
+                    TextButton(onClick = { categoryAttempt++ }) { Text("بارگیری دوبارهٔ گروه‌ها") }
+                }
+                SectionTitle("واحدهای شمارش")
+                Picker("واحد اصلی", mainChoice, units, { mainChoice = it })
+                if (mainChoice == "__custom") Field("نام واحد اصلی", mainCustom, { mainCustom = it })
+                Picker("واحد فرعی", secondaryChoice, listOf(Choice("", "بدون واحد فرعی")) + units, { secondaryChoice = it })
+                if (secondaryChoice == "__custom") Field("نام واحد فرعی", secondaryCustom, { secondaryCustom = it })
+                if (secondaryChoice.isNotBlank()) {
+                    Field("ضریب تبدیل", ratio, { ratio = it }, KeyboardType.Decimal, ltr = true)
+                    Picker("جهت تبدیل", direction, listOf(
+                        Choice("secondary_to_main", "هر ۱ $secondary = ضریب × $unit"),
+                        Choice("main_to_secondary", "هر ۱ $unit = ضریب × $secondary")
+                    ), { direction = it }, searchable = false)
+                }
                 Field(if (work.currency.isBlank()) "قیمت فروش" else "قیمت فروش (${work.currency})",
                     price, { price = it }, KeyboardType.Decimal, ltr = true)
                 if (m.note.isNotBlank()) Notice(m.note, error = true)
@@ -367,14 +424,22 @@ private fun QuickProductDialog(m: TarazModel, work: Workspace, forInvoice: Boole
         },
         confirmButton = {
             val value = price.decimal()
-            TextButton(enabled = !m.busy && name.isNotBlank() && code.isNotBlank() && unit.isNotBlank() && value != null,
+            TextButton(enabled = !m.busy && name.isNotBlank() && code.isNotBlank() && unit.isNotBlank() && value != null &&
+                (secondaryChoice.isBlank() || (secondary.isNotBlank() && secondary.searchKey() != unit.searchKey() && factor?.signum() == 1)) &&
+                (categoryId.isBlank() || categories.any { it.id == categoryId }),
                 onClick = {
                     val body = obj("id" to id, "name" to name.trim(), "code" to code.trim().ascii(),
-                        "barcode" to barcode.trim().ascii(), "unit" to unit.trim(), "salePrice" to value)
+                        "barcode" to barcode.trim().ascii(), "unit" to unit, "salePrice" to value,
+                        "type" to type, "categoryId" to categoryId, "secondaryUnit" to secondary,
+                        "unitRatio" to factor, "unitRatioDirection" to direction)
                     pending = OperationConfirmation("تأیید ثبت کالا",
                         if (forInvoice) "کالا با موجودی اولیهٔ صفر در تراز ثبت و سپس به فاکتور افزوده می‌شود. اتصال به سرور لازم است."
                         else "کالا با موجودی اولیهٔ صفر در تراز ثبت می‌شود. اتصال به سرور لازم است.",
                         "تأیید ثبت کالا در تراز", listOf("نام" to name, "کد" to code, "واحد" to unit,
+                            "نوع" to if (type == "service") "خدمات" else "کالا",
+                            "گروه" to (categories.firstOrNull { it.id == categoryId }?.label ?: "عمومی"),
+                            "واحد فرعی" to secondary,
+                            "ضریب تبدیل" to if (secondary.isBlank()) "" else ratio.fa(),
                             "قیمت فروش" to "${price.money()} ${work.currency}")) {
                         m.run { onCreated(m.repo.createSaleProduct(work, body)) }
                     }

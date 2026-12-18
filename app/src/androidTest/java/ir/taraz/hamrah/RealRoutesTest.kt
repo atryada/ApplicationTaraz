@@ -171,6 +171,16 @@ class RealRoutesTest {
             "code" to "FAST-001", "unit" to "عدد", "salePrice" to 2500)
         val product = repo.createSaleProduct(work, productInput)
         assertEquals(product, repo.createSaleProduct(work, productInput))
+        assertTrue(repo.productCategories(work).any { it.id == "cat1" })
+        val detailedInput = obj("id" to ("p-mobile-" + operationId()), "name" to "خدمت آزمایشی",
+            "code" to "DETAIL-01", "salePrice" to 6000, "type" to "service", "categoryId" to "cat1",
+            "unit" to "ساعت", "secondaryUnit" to "دقیقه", "unitRatio" to 60, "unitRatioDirection" to "main_to_secondary")
+        val detailed = repo.createSaleProduct(work, detailedInput)
+        assertEquals(detailed, repo.createSaleProduct(work, detailedInput))
+        assertEquals("service", detailed.data().string("type"))
+        assertEquals("cat1", detailed.data().string("categoryId"))
+        assertEquals("دقیقه", detailed.data().units()[1].string("name"))
+        assertEquals("100", addQuickSaleItem(obj(), detailed, "دقیقه").optJSONArray("items").objects().single().string("unitPrice"))
         val quick = addQuickSaleItem(addQuickSaleItem(obj(), product), product)
         val line = quick.getJSONArray("items").getJSONObject(0)
         assertEquals(product.id, line.string("productId"))

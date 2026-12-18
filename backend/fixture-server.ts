@@ -32,6 +32,7 @@ writeFileSync('data.json', JSON.stringify({
   cashboxes: [{ id: 'cash', name: 'صندوق آزمایشی', balance: 500, accountingCode: '110101' }],
   accounts: [{ id: 'bank', name: 'بانک آزمایشی', bankName: 'بانک آزمایشی', balance: 500, accountingCode: '110201' }],
   warehouses: [{ id: 'w1', name: 'انبار آزمایشی', isActive: true }],
+  product_categories: [{ id: 'cat1', name: 'گروه آزمایشی', code: '01' }],
   products: [{ id: 'k1', name: 'کالای آزمایشی', code: 'FIX-001', barcode: '6200000', unit: 'عدد', secondaryUnit: 'کارتن',
     unitRatio: 24, unitRatioDirection: 'secondary_to_main', price: 2500, salePrice: 2500, initialStock: 100, warehouseId: 'w1' }],
   warehouse_stocks: [{ id: 'k1_w1', productId: 'k1', warehouseId: 'w1', physicalStock: 100, availableStock: 100, reservedStock: 0 }],

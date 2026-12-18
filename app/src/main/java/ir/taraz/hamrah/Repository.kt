@@ -79,12 +79,22 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         }
     }
 
+    suspend fun productCategories(work: Workspace): List<Choice> {
+        require(work.permits("canManageProducts"))
+        return legacyCollection(work.origin, work.user, work.store, "product_categories")
+            .filter { it.isLegacyActive() }
+            .map { Choice(it.string("id"), it.string("name"), it.string("code")) }
+            .sortedBy { it.label }
+    }
+
     suspend fun createSaleProduct(work: Workspace, data: JSONObject): Reference = catalogLock.withLock {
         require(work.permits("canManageProducts")) { "مجوز ثبت کالا در دسترس نیست." }
-        val legacy = work.snapshotVersion == LEGACY_SALE || !work.permits("canCreateSaleInvoice")
+        val detailed = data.has("type") || data.has("categoryId") || data.has("secondaryUnit")
+        val legacy = detailed || work.snapshotVersion == LEGACY_SALE || !work.permits("canCreateSaleInvoice")
         val path = if (legacy) LEGACY_PRODUCTS else "/api/v2/mobile/products"
-        val body = if (legacy) JSONObject(data.toString()).put("type", "product").put("stock", 0)
-            .put("initialStock", 0).put("isActive", true).put("price", data.get("salePrice")) else data
+        val body = if (legacy) JSONObject(data.toString()).put("type", data.string("type").ifBlank { "product" }).put("stock", 0)
+            .put("initialStock", 0).put("isActive", true).put("price", data.get("salePrice"))
+            .put("sellPrice", data.get("salePrice")) else data
         val operation = if (legacy) data.getString("id").removePrefix("p-mobile-") else null
         if (legacy) {
             val access = api.authorized(work.origin, work.user, "/api/v1/mobile/auth/my-permissions", work.store)
@@ -93,13 +103,44 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
                 "مجوز ثبت کالا در دسترس نیست."
             }
         }
+        if (detailed) {
+            require(body.string("type") in listOf("product", "service"))
+            val secondary = body.string("secondaryUnit").trim()
+            require(secondary.isBlank() || (secondary.searchKey() != body.string("unit").searchKey() &&
+                body.string("unitRatio").decimal()?.signum() == 1 &&
+                body.string("unitRatioDirection") in listOf("secondary_to_main", "main_to_secondary"))) {
+                "واحد فرعی و ضریب تبدیل معتبر نیست."
+            }
+            val category = body.string("categoryId")
+            if (category.isNotBlank()) {
+                val match = productCategories(work).firstOrNull { it.id == category }
+                    ?: error("گروه انتخاب‌شده در تراز وجود ندارد.")
+                body.put("category", match.label)
+            }
+            val products = legacyCollection(work.origin, work.user, work.store, "products")
+            require(products.none { it.isLegacyActive() && it.string("id") != data.string("id") &&
+                (it.string("code").searchKey() == body.string("code").searchKey() ||
+                    body.string("barcode").isNotBlank() && it.string("barcode").searchKey() == body.string("barcode").searchKey()) }) {
+                "کد یا بارکد کالا تکراری است."
+            }
+        }
         val reply = api.authorized(work.origin, work.user, path, work.store,
             method = "POST", data = body.toString(), operation = operation)
         if (reply.code == 404 || reply.isHtml) throw ApiFailure(404, "مسیر ثبت کالای همراه روی سرور نصب نشده است.")
         val payload = reply.requireSuccess()
         val product = if (legacy) {
             require(reply.store == work.store && reply.ack == operation) { "ثبت کالا از تراز تأیید نشد." }
-            legacyProduct(payload.getJSONObject("data"))
+            val registered = payload.getJSONObject("data")
+            if (detailed) {
+                require(listOf("type", "categoryId", "unit", "secondaryUnit").all {
+                    registered.string(it) == body.string(it)
+                } && (body.string("secondaryUnit").isBlank() ||
+                    registered.string("unitRatio").toBigDecimalOrNull()?.compareTo(body.string("unitRatio").toBigDecimal()) == 0 &&
+                    registered.string("unitRatioDirection") == body.string("unitRatioDirection"))) {
+                    "جزئیات نوع، گروه یا واحد کالا در تراز تأیید نشد."
+                }
+            }
+            legacyProduct(registered)
         } else {
             verifyScope(payload, work.user, work.store)
             payload.getJSONObject("product")
