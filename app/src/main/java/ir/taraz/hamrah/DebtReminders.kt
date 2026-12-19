@@ -2,14 +2,17 @@ package ir.taraz.hamrah
 
 import android.Manifest
 import android.app.Notification
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.TimePickerDialog
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -19,10 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.work.*
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
-import java.time.Duration
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
@@ -51,6 +52,22 @@ internal fun scheduleDebtReminders(context: Context) {
     settings.times.forEach { slot -> scheduleDebtReminder(context, settings.generation, slot) }
 }
 
+private fun alarmIntent(context: Context, generation: Long, slot: String, due: Long): Intent =
+    Intent(context, DebtReminderReceiver::class.java).setAction("ir.taraz.hamrah.DEBT_REMINDER")
+        .setData(Uri.parse("taraz-debt://reminder/$generation/$slot"))
+        .putExtra("generation", generation).putExtra("slot", slot).putExtra("due", due)
+
+private fun cancelDebtReminders(context: Context, settings: DebtReminderSettings) {
+    val manager = context.getSystemService(AlarmManager::class.java)
+    settings.times.forEach { slot ->
+        PendingIntent.getBroadcast(context, 0, alarmIntent(context, settings.generation, slot, 0),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)?.let {
+            manager.cancel(it)
+            it.cancel()
+        }
+    }
+}
+
 private fun scheduleDebtReminder(context: Context, generation: Long, slot: String, after: Long = 0) {
     val current = debtReminderSettings(context)
     if (!current.enabled || current.generation != generation || slot !in current.times) return
@@ -59,41 +76,65 @@ private fun scheduleDebtReminder(context: Context, generation: Long, slot: Strin
     val reference = if (after > now.toInstant().toEpochMilli()) java.time.Instant.ofEpochMilli(after).atZone(now.zone) else now
     val next = nextDebtReminder(reference, time)
     val epoch = next.toInstant().toEpochMilli()
-    val request = OneTimeWorkRequestBuilder<DebtReminderWorker>()
-        .setInputData(workDataOf("generation" to generation, "slot" to slot, "due" to epoch))
-        .setInitialDelay(Duration.between(now, next).toMillis(), TimeUnit.MILLISECONDS)
-        .addTag("debt-reminders-$generation").build()
-    WorkManager.getInstance(context).enqueueUniqueWork("debt-$generation-$slot-$epoch", ExistingWorkPolicy.KEEP, request)
+    val intent = alarmIntent(context, generation, slot, epoch)
+    val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
+    if (PendingIntent.getBroadcast(context, 0, intent, flags or PendingIntent.FLAG_NO_CREATE) != null) return
+    val alarm = PendingIntent.getBroadcast(context, 0, intent, flags or PendingIntent.FLAG_UPDATE_CURRENT)
+    val manager = context.getSystemService(AlarmManager::class.java)
+    try {
+        if (Build.VERSION.SDK_INT < 31 || manager.canScheduleExactAlarms()) {
+            manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, epoch, alarm)
+        } else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, epoch, alarm)
+    } catch (_: SecurityException) {
+        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, epoch, alarm)
+    }
 }
 
 private fun notificationsAllowed(context: Context): Boolean =
     (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
         context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
 
-class DebtReminderWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result {
-        val context = applicationContext
-        val generation = inputData.getLong("generation", -1)
-        val slot = inputData.getString("slot") ?: return Result.success()
+class DebtReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != "ir.taraz.hamrah.DEBT_REMINDER") {
+            cancelDebtReminders(context, debtReminderSettings(context))
+            scheduleDebtReminders(context)
+            return
+        }
+        val generation = intent.getLongExtra("generation", -1)
+        val slot = intent.getStringExtra("slot") ?: return
         val settings = debtReminderSettings(context)
-        if (!settings.enabled || settings.generation != generation || slot !in settings.times) return Result.success()
-        val due = inputData.getLong("due", 0)
+        if (!settings.enabled || settings.generation != generation || slot !in settings.times) return
+        val due = intent.getLongExtra("due", 0)
         scheduleDebtReminder(context, generation, slot, due)
-        if (!notificationsAllowed(context)) return Result.success()
+        if (!notificationsAllowed(context)) return
         // Do not deliver a backlog of reminders after a device is switched off overnight.
-        if (System.currentTimeMillis() - due > TimeUnit.HOURS.toMillis(6)) return Result.success()
+        if (System.currentTimeMillis() - due > TimeUnit.HOURS.toMillis(6)) return
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try { showDebtReminder(context.applicationContext, generation) }
+            catch (_: Exception) { /* A reminder must not interrupt normal app use. */ }
+            finally { pending.finish() }
+        }
+    }
+}
+
+private suspend fun showDebtReminder(context: Context, generation: Long) {
         val repo = (context as TarazApp).repo
-        val scope = repo.active.value ?: return Result.success()
-        val work = repo.dao.workspace(scope) ?: return Result.success()
-        if (!work.permits("canViewDebtorsReport")) return Result.success()
-        try {
-            if (hasNetwork(context) && !repo.refreshPersonBalances(work)) return Result.success()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ApiFailure) {
-            if (e.code == 401 || e.code == 403) return Result.success()
-        } catch (_: Exception) {
-            // Offline: use the last downloaded report.
+        val scope = repo.active.value ?: return
+        val work = repo.dao.workspace(scope) ?: return
+        if (!work.permits("canViewDebtorsReport")) return
+        if (hasNetwork(context)) {
+            // A broadcast has a short execution window; never wait indefinitely for the server.
+            val refresh = CoroutineScope(Dispatchers.IO).async {
+                try { repo.refreshPersonBalances(work) }
+                catch (e: CancellationException) { throw e }
+                catch (e: ApiFailure) { e.code !in listOf(401, 403) }
+                catch (_: Exception) { true }
+            }
+            val allowed = withTimeoutOrNull(5000) { refresh.await() }
+            if (allowed == null) refresh.cancel()
+            if (allowed == false) return
         }
         val balances = repo.dao.personBalances(scope).first()
         val people = repo.dao.references(scope).first().filter { it.kind == "persons" }.associateBy { it.id }
@@ -103,9 +144,9 @@ class DebtReminderWorker(context: Context, params: WorkerParameters) : Coroutine
         }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val previous = prefs.getString("last-$scope", null)
-        val selected = debtors.filter { it.id != previous }.ifEmpty { debtors }.randomOrNull() ?: return Result.success()
+        val selected = debtors.filter { it.id != previous }.ifEmpty { debtors }.randomOrNull() ?: return
         val current = debtReminderSettings(context)
-        if (repo.active.value != scope || !current.enabled || current.generation != generation) return Result.success()
+        if (repo.active.value != scope || !current.enabled || current.generation != generation) return
         val name = selected.name.ifBlank { people.getValue(selected.id).name }
         val amount = selected.data().string("amount").money()
         val downloaded = balances.firstOrNull { it.id.isEmpty() }?.data()?.optLong("downloaded") ?: 0L
@@ -120,8 +161,6 @@ class DebtReminderWorker(context: Context, params: WorkerParameters) : Coroutine
             .setStyle(Notification.BigTextStyle().bigText(detail)).setContentIntent(open)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).build())
         prefs.edit().putString("last-$scope", selected.id).apply()
-        return Result.success()
-    }
 }
 
 @Composable
@@ -153,9 +192,10 @@ internal fun DebtRemindersScreen(work: Workspace) {
             }
         }
         Action("افزودن ساعت", false, secondary = true) {
+            val initial = LocalTime.now().plusMinutes(1)
             TimePickerDialog(context, { _, hour, minute ->
                 times = times + String.format(java.util.Locale.ROOT, "%02d:%02d", hour, minute)
-            }, 10, 0, true).show()
+            }, initial.hour, initial.minute, true).show()
         }
         Text("اعلان‌ها ممکن است به‌دلیل تنظیمات باتری اندروید کمی دیرتر نمایش داده شوند.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -165,7 +205,7 @@ internal fun DebtRemindersScreen(work: Workspace) {
         val generation = System.currentTimeMillis()
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("enabled", enabled).putStringSet("times", times).putLong("generation", generation).apply()
-        WorkManager.getInstance(context).cancelAllWorkByTag("debt-reminders-${previous.generation}")
+        cancelDebtReminders(context, previous)
         scheduleDebtReminders(context)
         if (!enabled) clearDebtReminderNotification(context)
         message = "تنظیمات ذخیره شد."
