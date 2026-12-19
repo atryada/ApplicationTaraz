@@ -21,6 +21,7 @@ class TarazApp : Application() {
     override fun onCreate() {
         super.onCreate()
         repo.active.value?.let(repo::schedule)
+        scheduleDebtReminders(this)
     }
 }
 
@@ -195,6 +196,7 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
     }
 
     suspend fun activate(scope: String) = workspaceLock.withLock {
+        if (autoSchedule && active.value != scope) clearDebtReminderNotification(context)
         check(prefs.edit().putString("active", scope).commit())
         active.value = scope
         schedule(scope)
@@ -423,7 +425,7 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
             val id = person.string("id")
             val amount = person.string("balance").toBigDecimalOrNull()
             require(id.isNotBlank() && amount != null) { "دادهٔ مانده معتبر نیست." }
-            Reference(work.scope, "person_balance", id, "", obj("amount" to amount.toPlainString()).toString())
+            Reference(work.scope, "person_balance", id, person.string("name"), obj("amount" to amount.toPlainString()).toString())
         }
         require(rows.distinctBy { it.id }.size == rows.size) { "گزارش مانده شامل شناسهٔ تکراری است." }
         db.withTransaction {

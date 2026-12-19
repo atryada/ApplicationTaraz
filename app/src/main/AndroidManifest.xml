@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application android:name=".TarazApp" android:label="تراز همراه" android:icon="@drawable/taraz_icon"
         android:allowBackup="false" android:supportsRtl="true"
         android:usesCleartextTraffic="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">

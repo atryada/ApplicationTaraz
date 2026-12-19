@@ -22,6 +22,13 @@ class WorkflowTest {
     private val name = "test-" + operationId()
 
     @Test
+    fun debtReminderSchedulesTodayOrTomorrow() {
+        val now = java.time.ZonedDateTime.parse("2026-12-20T10:00:00+03:30[Asia/Tehran]")
+        assertEquals(now.plusHours(6), nextDebtReminder(now, java.time.LocalTime.of(16, 0)))
+        assertEquals(now.plusDays(1), nextDebtReminder(now, java.time.LocalTime.of(10, 0)))
+    }
+
+    @Test
     fun updateDownloadsInternallyAndRejectsInvalidApk() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(200).setBody("not an APK"))

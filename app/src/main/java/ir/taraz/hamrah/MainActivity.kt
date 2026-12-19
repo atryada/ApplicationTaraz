@@ -127,7 +127,7 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
         else if (m.screen == "editor") m.closeEditor()
         else m.go(when {
             work == null -> "connect"
-            m.screen in setOf("queue", "invoices", "people", "products", "checks", "stocktaking", "updates", "prices") -> "menu"
+            m.screen in setOf("queue", "invoices", "people", "products", "checks", "stocktaking", "updates", "prices", "debt-reminders") -> "menu"
             else -> "home"
         })
     }
@@ -135,7 +135,7 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
     val titles = mapOf("connect" to "اتصال به تراز", "login" to "ورود به حساب تراز", "stores" to "انتخاب کسب‌وکار",
         "queue" to "اتصال و صف ارسال", "invoices" to "فاکتورها", "people" to "فهرست اشخاص", "products" to "کالاها",
         "updates" to "به‌روزرسانی", "checks" to "چک‌های دریافتنی و پرداختنی", "stocktaking" to "انبارگردانی",
-        "menu" to "منوی عملیات", "prices" to "ثبت سریع قیمت فروش")
+        "menu" to "منوی عملیات", "prices" to "ثبت سریع قیمت فروش", "debt-reminders" to "یادآوری بدهکاران")
     val title = if (m.screen == "editor") m.editor?.let { editorLabel(it) }.orEmpty()
         else titles[m.screen] ?: "تراز همراه"
     val colors = MaterialTheme.colorScheme
@@ -216,6 +216,7 @@ private fun Content(m: TarazModel, work: Workspace?, refs: List<Reference>, docs
                         "queue" -> if (work != null) Queue(m, work, docs, queue)
                         "invoices" -> if (work != null) Invoices(m, work, docs, queue)
                         "updates" -> GitHubUpdateScreen(versionName)
+                        "debt-reminders" -> if (work != null) DebtRemindersScreen(work)
                         "menu" -> if (work != null) OperationsMenu(m, work)
                         else -> if (work != null) Home(m, work, refs, docs, queue)
                     }

@@ -166,6 +166,8 @@ internal fun OperationsMenu(m: TarazModel, work: Workspace) {
         }
         HorizontalDivider()
         MenuEntry("به‌روزرسانی برنامه", Icons.Outlined.Refresh, !m.busy) { m.go("updates") }
+        HorizontalDivider()
+        MenuEntry("یادآوری بدهکاران", Icons.Outlined.DateRange, !m.busy) { m.go("debt-reminders") }
     }
 }
 
