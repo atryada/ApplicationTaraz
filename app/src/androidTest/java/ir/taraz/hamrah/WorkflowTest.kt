@@ -22,6 +22,28 @@ class WorkflowTest {
     private val name = "test-" + operationId()
 
     @Test
+    fun updateDownloadsInternallyAndRejectsInvalidApk() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("not an APK"))
+            server.start()
+            val directory = java.io.File(context.cacheDir, "updates")
+            val before = directory.list().orEmpty().toSet()
+            val result = runCatching { downloadUpdate(context, GitHubUpdate("99.0.0", server.url("/file").toString())) }
+            assertTrue(result.isFailure)
+            assertEquals("/file", server.takeRequest().path)
+            assertEquals(before, directory.list().orEmpty().toSet())
+            val testFile = java.io.File.createTempFile("provider-test-", ".apk", directory)
+            try {
+                testFile.writeText("test")
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.updates", testFile)
+                assertEquals("content", uri.scheme)
+                assertEquals("test", context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+            } finally { testFile.delete() }
+        }
+        Unit
+    }
+
+    @Test
     fun captchaPayloadAndSeparateServerQueues() = runBlocking {
         Fixture().use { first ->
             Fixture().use { second ->

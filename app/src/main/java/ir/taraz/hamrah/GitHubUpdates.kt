@@ -1,22 +1,29 @@
 package ir.taraz.hamrah
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import java.io.File
 import java.util.concurrent.TimeUnit
 
-internal const val GITHUB_RELEASE_DIRECTORY = "https://github.com/atryada/ApplicationTaraz/tree/main/release"
 private const val GITHUB_APK_CONTENTS = "https://api.github.com/repos/atryada/ApplicationTaraz/contents/release?ref=main"
 private const val GITHUB_APK_DOWNLOAD = "https://github.com/atryada/ApplicationTaraz/raw/refs/heads/main/release"
 
@@ -44,7 +51,7 @@ internal fun readGitHubUpdate(files: JSONArray, installedVersion: String): GitHu
         val version = AppVersion.parse(name.removePrefix("TarazHamrah-").removeSuffix(".apk"))
         version?.takeIf { name == "TarazHamrah-$it.apk" }
     }
-    val available = requireNotNull(candidates.maxOrNull()) { "در پوشهٔ release فایل APK تراز همراه پیدا نشد." }
+    val available = requireNotNull(candidates.maxOrNull()) { "فایل نسخهٔ معتبر در دسترس نیست." }
     if (available <= installed) return null
     return GitHubUpdate(available.toString(), "$GITHUB_APK_DOWNLOAD/TarazHamrah-$available.apk")
 }
@@ -58,12 +65,65 @@ private suspend fun checkGitHubUpdate(installedVersion: String): GitHubUpdate? =
     githubClient.newCall(request).execute().use { reply ->
         require(reply.isSuccessful) {
             when (reply.code) {
-                404 -> "پوشهٔ release از طریق دسترسی عمومی GitHub باز نشد."
-                403, 429 -> "سرویس GitHub فعلاً درخواست بررسی نسخه را نپذیرفت."
-                else -> "دریافت اطلاعات نسخه از GitHub انجام نشد."
+                404 -> "اطلاعات نسخهٔ جدید در دسترس نیست."
+                403, 429 -> "سرویس به‌روزرسانی موقتاً در دسترس نیست."
+                else -> "دریافت اطلاعات نسخه انجام نشد."
             }
         }
         readGitHubUpdate(JSONArray(requireNotNull(reply.body).string()), installedVersion)
+    }
+}
+
+class UpdateFileProvider : FileProvider()
+
+@Suppress("DEPRECATION")
+private fun verifyUpdateApk(context: Context, file: File, expectedVersion: String) {
+    val manager = context.packageManager
+    val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+    val installed = manager.getPackageInfo(context.packageName, flags)
+    val archive = requireNotNull(manager.getPackageArchiveInfo(file.absolutePath, flags))
+    require(archive.packageName == installed.packageName && archive.versionName == expectedVersion)
+    if (Build.VERSION.SDK_INT >= 28) {
+        require(archive.longVersionCode > installed.longVersionCode)
+        val oldSignatures = requireNotNull(installed.signingInfo).apkContentsSigners.toSet()
+        val newSignatures = requireNotNull(archive.signingInfo).apkContentsSigners.toSet()
+        require(oldSignatures.isNotEmpty() && oldSignatures == newSignatures)
+    } else {
+        require(archive.versionCode > installed.versionCode)
+        val oldSignatures = installed.signatures.orEmpty().toSet()
+        require(oldSignatures.isNotEmpty() && oldSignatures == archive.signatures.orEmpty().toSet())
+    }
+}
+
+private val downloadClient = githubClient.newBuilder().callTimeout(5, TimeUnit.MINUTES)
+    .followRedirects(true).followSslRedirects(false).build()
+
+internal suspend fun downloadUpdate(context: Context, available: GitHubUpdate): File = withContext(Dispatchers.IO) {
+    val directory = File(context.cacheDir, "updates").apply { mkdirs() }
+    val target = File(directory, "TarazHamrah-${available.version}.apk")
+    val temporary = File.createTempFile("update-", ".apk", directory)
+    try {
+        val request = Request.Builder().url(available.url).header("User-Agent", "TarazHamrah").build()
+        downloadClient.newCall(request).execute().use { reply ->
+            require(reply.isSuccessful)
+            requireNotNull(reply.body).byteStream().use { input ->
+                temporary.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        ensureActive()
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                    }
+                }
+            }
+        }
+        verifyUpdateApk(context, temporary, available.version)
+        if (target.exists()) check(target.delete())
+        check(temporary.renameTo(target))
+        target
+    } finally {
+        temporary.delete()
     }
 }
 
@@ -73,23 +133,35 @@ internal fun GitHubUpdateScreen(versionName: String) {
     val scope = rememberCoroutineScope()
     var update by remember { mutableStateOf<GitHubUpdate?>(null) }
     var checking by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    var downloaded by remember { mutableStateOf<File?>(null) }
     var status by remember { mutableStateOf("") }
 
-    fun open(url: String) {
+    fun install(file: File) {
         try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            if (!context.packageManager.canRequestPackageInstalls()) {
+                status = "اجازهٔ نصب از تراز همراه را فعال کنید و سپس دوباره «نصب نسخهٔ جدید» را بزنید."
+                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
+                return
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
+            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         } catch (_: ActivityNotFoundException) {
-            status = "مرورگری برای باز کردن لینک در دسترس نیست."
+            status = "نصب‌کنندهٔ اندروید در دسترس نیست."
+        } catch (_: Exception) {
+            status = "آغاز نصب انجام نشد. دوباره تلاش کنید."
         }
     }
 
     Panel {
         SectionTitle("نسخهٔ نصب‌شده  ${versionName.fa()}")
-        Text("منبع APK در GitHub  atryada/ApplicationTaraz · main/release", style = MaterialTheme.typography.bodyMedium)
+        Text("نسخهٔ جدید را بدون خروج از برنامه دریافت کنید.", style = MaterialTheme.typography.bodyMedium)
     }
-    Action(if (checking) "در حال بررسی GitHub…" else "بررسی نسخهٔ جدید", checking) {
+    Action(if (checking) "در حال بررسی نسخه…" else "بررسی نسخهٔ جدید", checking || downloading) {
         checking = true
         update = null
+        downloaded = null
         status = ""
         scope.launch {
             try {
@@ -97,10 +169,8 @@ internal fun GitHubUpdateScreen(versionName: String) {
                 if (update == null) status = "نسخهٔ نصب‌شده به‌روز است."
             } catch (error: CancellationException) {
                 throw error
-            } catch (error: IllegalArgumentException) {
-                status = error.message ?: "اطلاعات نسخه معتبر نیست."
             } catch (_: Exception) {
-                status = "ارتباط با GitHub برقرار نشد."
+                status = "بررسی نسخه انجام نشد. اتصال شبکه را بررسی کنید."
             } finally {
                 checking = false
             }
@@ -110,11 +180,29 @@ internal fun GitHubUpdateScreen(versionName: String) {
     update?.let { available ->
         Panel {
             SectionTitle("نسخهٔ جدید  ${available.version.fa()}")
-            Action("دریافت APK در مرورگر", false) { open(available.url) }
-            Text("پس از دریافت، فایل را باز کنید تا نصب‌کنندهٔ اندروید نسخه را به‌روزرسانی کند.",
-                style = MaterialTheme.typography.bodyMedium)
+            if (downloading) LinearProgressIndicator()
+            val file = downloaded
+            if (file != null) {
+                Action("نصب نسخهٔ جدید", false) { install(file) }
+            } else Action(if (downloading) "در حال دریافت…" else "دریافت و نصب نسخهٔ جدید", downloading || checking) {
+                downloading = true
+                status = ""
+                scope.launch {
+                    try {
+                        val apk = downloadUpdate(context, available)
+                        downloaded = apk
+                        status = "نسخهٔ جدید آمادهٔ نصب است."
+                        install(apk)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        status = "دریافت یا اعتبارسنجی نسخه انجام نشد. دوباره تلاش کنید."
+                    } finally {
+                        downloading = false
+                    }
+                }
+            }
         }
     }
-    Action("مشاهدهٔ پوشهٔ release در GitHub", false, secondary = true) { open(GITHUB_RELEASE_DIRECTORY) }
 }
 
