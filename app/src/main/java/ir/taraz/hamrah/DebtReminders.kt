@@ -13,6 +13,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -199,6 +200,12 @@ internal fun DebtRemindersScreen(work: Workspace) {
         }
         Text("اعلان‌ها ممکن است به‌دلیل تنظیمات باتری اندروید کمی دیرتر نمایش داده شوند.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (Build.VERSION.SDK_INT >= 31 && !context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
+            TextButton(onClick = {
+                runCatching { context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:${context.packageName}"))) }
+            }) { Text("اجازهٔ زمان‌بندی دقیق") }
+        }
     }
     Action("ذخیره تنظیمات", enabled && times.isEmpty()) {
         val previous = debtReminderSettings(context)
