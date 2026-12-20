@@ -144,7 +144,7 @@ internal fun OperationsMenu(m: TarazModel, work: Workspace) {
     SectionTitle("اطلاعات پایه و انبار")
     Panel {
         MenuEntry("اشخاص و گردش حساب", Icons.Outlined.Person, !m.busy) { m.go("people") }
-        if (work.permits("canManageProducts") || work.permits("canCreateSaleInvoice")) {
+        if (work.permits("canManageProducts") || work.permits("canCreateSaleInvoice") || work.permits("canQuickPriceInquiry")) {
             HorizontalDivider()
             MenuEntry("کالاها", Icons.Outlined.ShoppingCart, !m.busy) { m.go("products") }
             if (work.permits("canManageProducts")) {

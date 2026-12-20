@@ -58,6 +58,13 @@ internal fun JSONObject.withStocktakeCount(round: Int, count: BigDecimal?, appro
 
 private fun JSONObject.stocktakeItems() = optJSONArray("items").objects().filter { it.isLegacyActive() || it.string("id").isBlank() }
 private fun JSONObject.stocktakeProductId() = string("productId").ifBlank { string("product_id") }
+private fun newStocktakeLine(product: JSONObject, balances: Map<String, BigDecimal>) =
+    obj("productId" to product.string("id"), "productName" to product.string("name"),
+        "unit" to product.string("unit").ifBlank { "عدد" },
+        "secondaryUnit" to product.string("secondaryUnit").takeIf(String::isNotBlank),
+        "unitRatio" to product.string("unitRatio").toBigDecimalOrNull(),
+        "unitRatioDirection" to product.string("unitRatioDirection").takeIf(String::isNotBlank),
+        "expectedStock" to (balances[product.string("id")] ?: BigDecimal.ZERO))
 private fun JSONObject.labelDate() = string("date").let { value ->
     runCatching { jalali(LocalDate.parse(value.take(10))) }.getOrDefault(value.fa())
 }
@@ -172,6 +179,17 @@ private fun StocktakeEditor(m: TarazModel, work: Workspace, initial: JSONObject,
         val catalog = m.repo.stocktakeProducts(work)
         balances = m.repo.stocktakeBalances(work, base.string("warehouseId"))
         products = catalog
+        val prefill = m.stocktakePrefill
+        if (prefill != null) {
+            val existing = lines.firstOrNull { it.stocktakeProductId() == prefill }
+            val product = catalog.firstOrNull { it.string("id") == prefill }
+            if (existing != null || product != null) {
+                val line = existing ?: newStocktakeLine(requireNotNull(product), balances)
+                    .also { lines = listOf(it) + lines }
+                editing = line
+                m.stocktakePrefill = null
+            }
+        }
     }
     LaunchedEffect(initial.string("id"), editable) {
         if (editable) loadProducts()
@@ -262,12 +280,7 @@ private fun StocktakeEditor(m: TarazModel, work: Workspace, initial: JSONObject,
                                     .filter(String::isNotBlank).joinToString(" · "))
                             }, { productId ->
                                 val product = available.first { it.string("id") == productId }
-                                lines = listOf(obj("productId" to productId, "productName" to product.string("name"),
-                                    "unit" to product.string("unit").ifBlank { "عدد" },
-                                    "secondaryUnit" to product.string("secondaryUnit").takeIf(String::isNotBlank),
-                                    "unitRatio" to product.string("unitRatio").toBigDecimalOrNull(),
-                                    "unitRatioDirection" to product.string("unitRatioDirection").takeIf(String::isNotBlank),
-                                    "expectedStock" to (balances[productId] ?: BigDecimal.ZERO))) + lines
+                                lines = listOf(newStocktakeLine(product, balances)) + lines
                                 query = ""
                             })
                         }

@@ -35,6 +35,7 @@ internal fun SalePricesScreen(m: TarazModel, work: Workspace, refs: List<Referen
         Field("جستجوی نام، کد یا بارکد کالا", query, { query = it }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("${products.size.toString().fa()} کالا", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            BarcodeScanButton { query = it }
             TextButton(onClick = { m.run { m.repo.refreshSaleCatalog(work) } }, enabled = !m.busy) { Text("به‌روزرسانی فهرست") }
         }
         if (!work.permits("canManageProducts")) Notice("مجوز مدیریت کالا در دسترس نیست.")

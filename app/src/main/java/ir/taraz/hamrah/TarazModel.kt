@@ -22,6 +22,7 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
     private val writes = Mutex()
     internal var screen by mutableStateOf(if (repo.active.value == null) "connect" else "home")
     internal var editor by mutableStateOf<Editor?>(null)
+    internal var stocktakePrefill: String? = null
     private var returnTo: Editor? = null
     internal var busy by mutableStateOf(false)
     internal var note by mutableStateOf("")
@@ -39,6 +40,7 @@ class TarazModel(app: Application) : AndroidViewModel(app) {
     private var requireStore: Choice? = null
 
     internal fun go(target: String) {
+        if (target != "stocktaking") stocktakePrefill = null
         note = ""
         if (target == "login") {
             captchaReady = false

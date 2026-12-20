@@ -11,8 +11,8 @@ android {
         applicationId = "ir.taraz.hamrah"
         minSdk = 26
         targetSdk = 35
-        versionCode = providers.gradleProperty("tarazVersionCode").orNull?.toInt() ?: 25
-        versionName = providers.gradleProperty("tarazVersionName").orNull ?: "2.7.0"
+        versionCode = providers.gradleProperty("tarazVersionCode").orNull?.toInt() ?: 26
+        versionName = providers.gradleProperty("tarazVersionName").orNull ?: "2.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
@@ -24,6 +24,7 @@ android {
 }
 kapt { arguments { arg("room.schemaLocation", "$projectDir/schemas") } }
 dependencies {
+    implementation(files("libs/zxing-core-3.5.3.jar"))
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.3")

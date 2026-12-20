@@ -22,6 +22,16 @@ class WorkflowTest {
     private val name = "test-" + operationId()
 
     @Test
+    fun barcodeDecoderRecognizesProductCode() {
+        val code = "5901234123457"
+        val matrix = com.google.zxing.MultiFormatWriter().encode(code, com.google.zxing.BarcodeFormat.EAN_13, 420, 160)
+        val pixels = ByteArray(matrix.width * matrix.height) { index ->
+            if (matrix.get(index % matrix.width, index / matrix.width)) 0 else 255.toByte()
+        }
+        assertEquals(code, decodeBarcodeFrame(pixels, matrix.width, matrix.height))
+    }
+
+    @Test
     fun debtReminderSchedulesTodayOrTomorrow() {
         val now = java.time.ZonedDateTime.parse("2026-12-20T10:00:00+03:30[Asia/Tehran]")
         assertEquals(now.plusHours(6), nextDebtReminder(now, java.time.LocalTime.of(16, 0)))

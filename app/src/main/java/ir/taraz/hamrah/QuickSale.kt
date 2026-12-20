@@ -26,6 +26,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.flow.first
 import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
@@ -194,6 +195,7 @@ internal fun SaleProductPicker(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { pickerFocus.clearFocus() }),
                         shape = MaterialTheme.shapes.medium)
+                    BarcodeScanButton { query = it }
                     key(query) {
                         LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp, 4.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -296,6 +298,7 @@ internal fun SaleQuantityControls(quantity: String, unit: String, canIncrease: B
 internal fun ProductDirectory(m: TarazModel, work: Workspace, refs: List<Reference>, modifier: Modifier) {
     var query by rememberSaveable(work.scope) { mutableStateOf("") }
     var creating by rememberSaveable(work.scope) { mutableStateOf(false) }
+    var inquiry by remember(work.scope) { mutableStateOf<Reference?>(null) }
     val catalog = remember(refs) { refs.filter { it.kind == "products" }.map(::SaleCatalogItem).sortedBy { it.reference.name } }
     val filtered = remember(query, catalog) {
         val terms = query.trim().split(Regex("\\s+")).map(String::searchKey).filter(String::isNotEmpty)
@@ -309,6 +312,18 @@ internal fun ProductDirectory(m: TarazModel, work: Workspace, refs: List<Referen
             }, shape = MaterialTheme.shapes.medium)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("${filtered.size.toString().fa()} کالا", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            BarcodeScanButton { code ->
+                query = code
+                m.note = ""
+                inquiry = catalog.firstOrNull { it.barcode.searchKey() == code.searchKey() }?.reference
+                if (inquiry == null) m.run {
+                    m.repo.refreshSaleCatalog(work)
+                    inquiry = m.repo.dao.references(work.scope).first().firstOrNull {
+                        it.kind == "products" && it.data().string("barcode").searchKey() == code.searchKey()
+                    }
+                    if (inquiry == null) m.note = "کالایی با این بارکد یافت نشد."
+                }
+            }
             TextButton(onClick = { m.run { m.repo.refreshSaleCatalog(work); m.note = "فهرست کالاها به‌روز شد." } },
                 enabled = !m.busy) { Text("به‌روزرسانی فهرست") }
         }
@@ -336,6 +351,7 @@ internal fun ProductDirectory(m: TarazModel, work: Workspace, refs: List<Referen
                                 style = MaterialTheme.typography.labelLarge)
                         }
                     }
+                    Action("استعلام قیمت، موجودی و گردش", m.busy, secondary = true) { m.note = ""; inquiry = product.reference }
                 }
             }
         }
@@ -344,6 +360,7 @@ internal fun ProductDirectory(m: TarazModel, work: Workspace, refs: List<Referen
             Spacer(Modifier.height(2.dp))
         }
     }
+    inquiry?.let { ProductInquiryDialog(m, work, it) { inquiry = null } }
     if (creating) QuickProductDialog(m, work, forInvoice = false, onClose = { creating = false }) {
         query = it.name
         creating = false

@@ -339,6 +339,18 @@ class RealRoutesTest {
         assertEquals(3200, entry.getInt("price"))
         assertTrue(entry.string("date").isNotBlank())
         assertEquals("3200", repo.dao.references(work.scope).first().single { it.kind == "products" && it.id == "k1" }.data().string("salePrice"))
+        val inquiry = repo.loadProductInquiry(work, "k1")
+        assertTrue(inquiry.canMove && inquiry.canCount && inquiry.canViewPurchase)
+        assertTrue(inquiry.history != null)
+        val originalStock = repo.stocktakeBalances(work, "w1").getValue("k1").toInt()
+        val movementId = operationId()
+        val movement = obj("id" to movementId, "type" to "warehouse_receipt", "invoiceNumber" to "MOB-$movementId",
+            "date" to "2026-12-20", "warehouseId" to "w1", "status" to "draft", "isDraft" to true, "version" to 1,
+            "totalAmount" to 0, "items" to JSONArray(listOf(obj("id" to "$movementId-1", "productId" to "k1",
+                "warehouseId" to "w1", "quantity" to 2, "baseQuantity" to 2, "selectedUnit" to "عدد", "unitPrice" to 0, "totalPrice" to 0))))
+        repo.postWarehouseMovement(work, movement)
+        repo.postWarehouseMovement(work, movement)
+        assertEquals(originalStock + 2, repo.stocktakeBalances(work, "w1").getValue("k1").toInt())
         repo.db.close()
         context.deleteDatabase(name)
         Unit

@@ -48,7 +48,7 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
     private val catalogLock = Mutex()
 
     suspend fun refreshSaleCatalog(work: Workspace): Unit = catalogLock.withLock {
-        if (!work.permits("canCreateSaleInvoice") && !work.permits("canManageProducts")) return@withLock
+        if (!work.permits("canCreateSaleInvoice") && !work.permits("canManageProducts") && !work.permits("canQuickPriceInquiry")) return@withLock
         val products = mutableListOf<Reference>()
         if (work.snapshotVersion == LEGACY_SALE || !work.permits("canCreateSaleInvoice")) {
             products += legacyProducts(work.origin, work.user, work.store, work.scope)
@@ -468,6 +468,64 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         legacyCollection(work.origin, work.user, work.store, "products")
             .filter { it.isLegacyActive() && it.string("type") != "service" }
 
+    suspend fun loadProductInquiry(work: Workspace, id: String): ProductInquiry {
+        val account = currentAccount(work.origin, work.user, work.store) ?: throw ApiFailure(403, "مجوز استعلام کالا وجود ندارد.")
+        val inventoryRoles = setOf("manager", "warehouseman", "accountant")
+        val canPrice = account.allowedPage("quick_price_inquiry", setOf("manager", "cashier", "accountant", "viewer")) ||
+            account.allowedPage("products", setOf("manager", "accountant", "cashier", "warehouseman")) ||
+            account.allowedPage("create_sale", setOf("manager", "cashier", "accountant"))
+        require(canPrice) { "مجوز استعلام کالا در دسترس نیست." }
+        val product = legacyCollection(work.origin, work.user, work.store, "products")
+            .firstOrNull { it.string("id") == id && it.isLegacyActive() } ?: error("کالا یافت نشد.")
+        val canStock = account.allowedPage("warehouses", inventoryRoles) ||
+            account.allowedPage("inventory_report", inventoryRoles) || canPrice
+        val warehouses = if (canStock) legacyCollection(work.origin, work.user, work.store, "warehouses")
+            .filter { it.isLegacyActive() }.map { Choice(it.string("id"), it.string("name")) } else emptyList()
+        val stocks = if (canStock) legacyCollection(work.origin, work.user, work.store, "warehouse_stocks")
+            .filter { it.string("productId") == id } else emptyList()
+        val history = if (account.allowedPage("kardex", inventoryRoles)) {
+            val url = (work.origin + "/api/kardex").toHttpUrl().newBuilder().addPathSegment(id).build()
+            val reply = api.authorized(work.origin, work.user, url.encodedPath, work.store)
+            val data = reply.requireSuccess()
+            require(reply.store == work.store && data.optBoolean("success"))
+            data.getJSONArray("data").objects().filter { it.string("productId") == id }.reversed()
+        } else null
+        val canMove = account.allowedPage("create_warehouse_doc", setOf("manager", "warehouseman")) &&
+            account.string("role") !in setOf("viewer", "guest", "customer") && product.string("type") != "service"
+        val cost = account.optJSONObject("specialPermissions")
+        val canPurchase = account.string("role") == "admin" ||
+            (cost?.optBoolean("canViewCostAndProfit", account.string("role") in setOf("manager", "accountant"))
+                ?: (account.string("role") in setOf("manager", "accountant")))
+        val currency = work.currency.ifBlank {
+            val reply = api.authorized(work.origin, work.user, "/api/data/company_profile", work.store)
+            require(reply.store == work.store)
+            reply.requireSuccess().string("currency")
+        }
+        return ProductInquiry(product, currency, warehouses, stocks, history, canMove,
+            account.canViewStocktakes() && product.string("type") != "service", canPurchase)
+    }
+
+    suspend fun postWarehouseMovement(work: Workspace, doc: JSONObject) {
+        val account = currentAccount(work.origin, work.user, work.store) ?: throw ApiFailure(403, "مجوز سند انبار وجود ندارد.")
+        require(account.allowedPage("create_warehouse_doc", setOf("manager", "warehouseman")) &&
+            account.string("role") !in setOf("viewer", "guest", "customer"))
+        val id = doc.getString("id")
+        val table = when (doc.string("type")) {
+            "warehouse_receipt" -> "warehouse_receipts"
+            "warehouse_remittance" -> "warehouse_remittances"
+            else -> error("نوع سند انبار نامعتبر است.")
+        }
+        val result = api.authorized(work.origin, work.user, "/api/data/$table/append", work.store,
+            method = "POST", data = doc.toString(), operation = id)
+        val saved = result.requireSuccess().getJSONObject("data")
+        require(result.store == work.store && result.ack == id && saved.string("id") == id)
+        val url = (work.origin + "/api/warehouse-documents").toHttpUrl().newBuilder().addPathSegment(id).addPathSegment("approve").build()
+        val approval = api.authorized(work.origin, work.user, url.encodedPath, work.store,
+            method = "POST", data = obj("version" to saved.optInt("version", 1)).toString())
+        val approved = approval.requireSuccess()
+        require(approval.store == work.store && approved.string("id") == id && approved.string("status") == "approved")
+    }
+
     suspend fun stocktakeBalances(work: Workspace, warehouse: String): Map<String, java.math.BigDecimal> {
         // Stock rows are keyed by both product and warehouse on the ERP.
         return legacyCollection(work.origin, work.user, work.store, "warehouse_stocks")
@@ -534,9 +592,16 @@ internal class Repository(val context: Context, databaseName: String = "taraz.db
         }
         val invoices = permissions.optBoolean("canCreateSaleInvoice") || permissions.optBoolean("canCreatePurchaseInvoice")
         val people = permissions.optBoolean("canManagePersons")
-        val separateProducts = !permissions.optBoolean("canCreateSaleInvoice") && permissions.optBoolean("canManageProducts")
+        val separateProducts = !permissions.optBoolean("canCreateSaleInvoice") &&
+            (permissions.optBoolean("canManageProducts") || permissions.optBoolean("canQuickPriceInquiry"))
         if (separateProducts) {
             rows += legacyProducts(origin, user, store, scope)
+            if (bootstrap == null && !invoices && !people) {
+                val reply = api.authorized(origin, user, "/api/data/company_profile", store)
+                require(reply.store == store)
+                val currency = reply.requireSuccess().string("currency")
+                rows += Reference(scope, "profile", "profile", name, obj("currency" to currency).toString())
+            }
         }
         val kinds = buildList {
             if (bootstrap == null && (invoices || people)) add("persons")
